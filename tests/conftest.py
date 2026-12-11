@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from pygob.types import GobStruct
+
 TESTDATA_DIR = Path(__file__).parent / "testdata"
 GO_VERIFY_DIR = Path(__file__).parent.parent  # repo root (go.mod lives here)
 
@@ -29,6 +31,23 @@ def all_testdata_names() -> list[str]:
         if json_file.exists():
             names.append(gob_file.stem)
     return names
+
+
+def tree(value):
+    """Render a decoded value the way the Go side renders its "stream" sidecars.
+
+    A ``GobStruct`` becomes a dict of its fields plus ``"$type"``, its Go type
+    name; map keys become strings.  ``tests/generate_testdata.go`` and
+    ``tests/go_verify`` build the same shape from the values encoding/gob
+    decodes, so the two sides compare with ``==``.
+    """
+    if isinstance(value, GobStruct):
+        return {"$type": value.gob_type, **{k: tree(v) for k, v in value.items()}}
+    if isinstance(value, list):
+        return [tree(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): tree(v) for k, v in value.items()}
+    return value
 
 
 @pytest.fixture(scope="session")

@@ -1,0 +1,49 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "$type": "Node",
+      "Next": {
+        "$type": "Node",
+        "Next": {
+          "$type": "Node",
+          "Next": null,
+          "V": 3
+        },
+        "V": 2
+      },
+      "V": 1
+    },
+    {
+      "$type": "Tree",
+      "Kids": [
+        {
+          "$type": "Tree",
+          "Kids": [],
+          "Name": "a"
+        },
+        {
+          "$type": "Tree",
+          "Kids": [
+            {
+              "$type": "Tree",
+              "Kids": [],
+              "Name": "c"
+            }
+          ],
+          "Name": "b"
+        }
+      ],
+      "Name": "root"
+    },
+    {
+      "$type": "Rec",
+      "Nest": [
+        [],
+        [
+          []
+        ]
+      ]
+    }
+  ]
+}

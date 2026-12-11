@@ -7,9 +7,11 @@ import (
 	"encoding/gob"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,12 +57,70 @@ type HasUUID struct {
 	ID uuid.UUID
 }
 
+// --- Types for nested interface values ---
+// An interface value whose concrete type the stream has not defined carries
+// that type's definition: at the top level the encoder ends the message after
+// it and the value continues in a later message; inside another interface's
+// value the definition is written inline, splitting that value into chunks.
+
+// Leaf is the innermost concrete value.
+type Leaf struct{ X int }
+
+// Inner holds an interface inside an interface value.
+type Inner struct{ J interface{} }
+
+// Outer is the top-level value: an interface field followed by another field,
+// so a decoder that loses its place after the interface loses Tail too.
+type Outer struct {
+	I    interface{}
+	Tail string
+}
+
+// L1, L2 and L3 nest interfaces three levels below Outer.
+type L1 struct{ A interface{} }
+type L2 struct{ B interface{} }
+type L3 struct{ C interface{} }
+
+// Bag holds interfaces in a slice and a map.
+type Bag struct {
+	Items  []interface{}
+	ByName map[string]interface{}
+}
+
+// --- Recursive types ---
+
+// Node is a linked list through a pointer.
+type Node struct {
+	V    int
+	Next *Node
+}
+
+// Tree recurses through a slice of itself.
+type Tree struct {
+	Name string
+	Kids []Tree
+}
+
+// S is a slice of itself, with no struct in between.
+type S []S
+
+// Rec holds an S, so its schema has to describe one.
+type Rec struct{ Nest S }
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
 func main() {
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
+	gob.Register(Leaf{})
+	gob.Register(Inner{})
+	gob.Register(L1{})
+	gob.Register(L2{})
+	gob.Register(L3{})
+	gob.Register(Bag{})
+	gob.Register([]interface{}{})
+	gob.Register(map[string]interface{}{})
 
 	dir := filepath.Join("tests", "testdata")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -332,7 +392,117 @@ func main() {
 			},
 		})
 
+	// --- Nested interface values ---
+	// Each stream encodes a shape twice: the first time the concrete types'
+	// definitions travel with the value, the second time they do not.
+
+	genStream(dir, "interface_nested",
+		Outer{I: Inner{J: Leaf{X: 1}}, Tail: "a"},
+		Outer{I: Inner{J: Leaf{X: 2}}, Tail: "b"},
+		Outer{Tail: "c"},
+	)
+
+	genStream(dir, "interface_nested_deep",
+		Outer{I: L1{A: L2{B: L3{C: Leaf{X: 7}}}}, Tail: "x"},
+		Outer{I: L1{A: L2{B: L3{C: Leaf{X: 8}}}}, Tail: "y"},
+	)
+
+	// Maps hold one entry each: Go's map order would make the bytes vary.
+	genStream(dir, "interface_nested_collections",
+		Outer{I: Bag{
+			Items:  []interface{}{Leaf{X: 1}, Inner{J: Leaf{X: 2}}, 5, "s", []int{1, 2}, nil},
+			ByName: map[string]interface{}{"k": Inner{J: L1{A: Leaf{X: 3}}}},
+		}, Tail: "t"},
+		Outer{I: Bag{
+			Items:  []interface{}{Inner{J: Leaf{X: 4}}, Leaf{X: 5}},
+			ByName: map[string]interface{}{"m": L1{A: 6}},
+		}, Tail: "u"},
+		Outer{I: []interface{}{Leaf{X: 9}, map[string]interface{}{"n": Inner{J: "deep"}}}, Tail: "v"},
+		Outer{I: 42, Tail: "w"},
+	)
+
+	// Encode(&x) with x an interface sends a top-level value of type id 8
+	// (interface): the value message itself is cut after the first definition.
+	topLeaf, topInner := interface{}(Leaf{X: 3}), interface{}(Inner{J: L1{A: Leaf{X: 4}}})
+	genStream(dir, "interface_top_level", &topLeaf, &topInner, &topLeaf)
+
+	// --- Recursive types ---
+
+	genStream(dir, "recursive_types",
+		Node{V: 1, Next: &Node{V: 2, Next: &Node{V: 3}}},
+		Tree{Name: "root", Kids: []Tree{{Name: "a"}, {Name: "b", Kids: []Tree{{Name: "c"}}}}},
+		Rec{Nest: S{S{}, S{S{}}}},
+	)
+
 	fmt.Println("Done generating test data.")
+}
+
+// genStream encodes vals to one stream with one encoder and writes the .gob
+// file and a "stream" sidecar. The sidecar holds what encoding/gob decodes
+// from the stream, rendered by tree, so the Python tests compare pygob with
+// the standard library rather than with the values that went in.
+func genStream(dir, name string, vals ...interface{}) {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range vals {
+		must(enc.Encode(v))
+	}
+
+	dec := gob.NewDecoder(bytes.NewReader(buf.Bytes()))
+	decoded := make([]interface{}, len(vals))
+	for i, v := range vals {
+		p := reflect.New(reflect.TypeOf(v))
+		if err := dec.Decode(p.Interface()); err != nil {
+			log.Fatalf("%s: decoding value %d: %v", name, i, err)
+		}
+		decoded[i] = tree(p.Elem())
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		log.Fatalf("%s: want io.EOF after the last value, got %v", name, err)
+	}
+
+	gen(dir, name,
+		func(e *gob.Encoder) {
+			for _, v := range vals {
+				must(e.Encode(v))
+			}
+		},
+		M{"type": "stream", "values": decoded})
+}
+
+// tree renders a decoded value as JSON-ready data: a struct becomes an object
+// of its fields plus "$type", its type name; an interface or pointer becomes
+// what it holds (null if nil); map keys become strings.
+func tree(v reflect.Value) interface{} {
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() {
+			return nil
+		}
+		return tree(v.Elem())
+	case reflect.Struct:
+		m := M{"$type": v.Type().Name()}
+		for i := 0; i < v.NumField(); i++ {
+			m[v.Type().Field(i).Name] = tree(v.Field(i))
+		}
+		return m
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, v.Len())
+		for i := range out {
+			out[i] = tree(v.Index(i))
+		}
+		return out
+	case reflect.Map:
+		m := M{}
+		iter := v.MapRange()
+		for iter.Next() {
+			m[fmt.Sprint(iter.Key().Interface())] = tree(iter.Value())
+		}
+		return m
+	default:
+		return v.Interface()
+	}
 }
 
 // gen encodes a single gob value and writes both the .gob and .json sidecar.

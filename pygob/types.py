@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import reprlib
 from typing import Any, Callable, get_args, get_origin
 
 from datetime import timedelta as _timedelta
@@ -246,6 +247,9 @@ class Schema:
         # Preserve insertion order (Python 3.7+ dicts are ordered)
         self.fields: dict[str, int | Schema | SliceOf | MapOf | ArrayOf | SemanticType] = dict(fields)
 
+    # A decoded recursive type (``type Node struct { Next *Node }``) has a
+    # schema that contains itself; it prints as ``...`` where it recurs.
+    @reprlib.recursive_repr()
     def __repr__(self) -> str:
         field_parts = ", ".join(f"{k}={v!r}" for k, v in self.fields.items())
         return f"Schema({self.name!r}, {field_parts})"

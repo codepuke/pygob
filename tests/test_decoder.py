@@ -455,6 +455,77 @@ def test_decode_interface_no_register_required():
     assert result.Value.Y == 2
 
 
+# ---------------------------------------------------------------------------
+# Nested interface values (Go fixtures; sidecars checked in test_integration)
+# ---------------------------------------------------------------------------
+
+
+def _decode_stream(name: str) -> list:
+    """Decode every value of a fixture stream, up to its clean end."""
+    from pygob.exceptions import EndOfStreamError
+
+    dec = Decoder(_io.BytesIO(_load_gob(name)))
+    values = []
+    while True:
+        try:
+            values.append(dec.decode())
+        except EndOfStreamError:
+            return values
+
+
+def test_decode_interface_nested():
+    """An interface whose value holds an interface of a type new to the stream.
+
+    The first value carries Inner's definition at the top level, which ends its
+    message, and Leaf's inline inside Inner's value; the second reuses both.
+    Tail, after the interface field, survives in each.
+    """
+    first, second, third = _decode_stream("interface_nested")
+    assert first == {"I": {"J": {"X": 1}}, "Tail": "a"}
+    assert first.I.gob_type == "Inner"
+    assert first.I.J.gob_type == "Leaf"
+    assert second == {"I": {"J": {"X": 2}}, "Tail": "b"}
+    assert third == {"I": None, "Tail": "c"}
+
+
+def test_decode_interface_nested_three_levels():
+    """Definitions written inline inside chunks of chunks of an interface value."""
+    first, second = _decode_stream("interface_nested_deep")
+    assert first.I.A.B.C == {"X": 7}
+    assert [first.I.gob_type, first.I.A.gob_type, first.I.A.B.gob_type] == ["L1", "L2", "L3"]
+    assert first.Tail == "x"
+    assert second.I.A.B.C.X == 8
+
+
+def test_decode_interface_nested_collections():
+    """Slices and maps of interfaces, inside and directly under an interface."""
+    bag, bag2, direct, number = _decode_stream("interface_nested_collections")
+    assert bag.I.Items == [{"X": 1}, {"J": {"X": 2}}, 5, "s", [1, 2], None]
+    assert bag.I.ByName["k"].J.A.X == 3
+    assert bag.Tail == "t"
+    assert bag2.I.ByName == {"m": {"A": 6}}
+    assert direct.I == [{"X": 9}, {"n": {"J": "deep"}}]
+    assert number == {"I": 42, "Tail": "w"}
+
+
+def test_decode_interface_top_level():
+    """Go's Encode(&x) with x an interface sends a value of type id 8."""
+    leaf, inner, again = _decode_stream("interface_top_level")
+    assert leaf.gob_type == "Leaf" and leaf.X == 3
+    assert inner.J.A == {"X": 4}
+    assert again == leaf
+
+
+def test_decode_recursive_types():
+    """Self-referential types decode; their schemas refer to themselves."""
+    node, tree, rec = _decode_stream("recursive_types")
+    assert node.Next.Next == {"V": 3, "Next": None}
+    assert node.gob_schema.fields["Next"] is node.gob_schema
+    assert tree.Kids[1].Kids[0].Name == "c"
+    assert rec.Nest == [[], [[]]]
+    assert "Next=..." in repr(node.gob_schema)
+
+
 def test_decoder_register_method():
     """register() stores a name→schema mapping without error."""
     import io

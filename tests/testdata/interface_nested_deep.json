@@ -1,0 +1,39 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "$type": "Outer",
+      "I": {
+        "$type": "L1",
+        "A": {
+          "$type": "L2",
+          "B": {
+            "$type": "L3",
+            "C": {
+              "$type": "Leaf",
+              "X": 7
+            }
+          }
+        }
+      },
+      "Tail": "x"
+    },
+    {
+      "$type": "Outer",
+      "I": {
+        "$type": "L1",
+        "A": {
+          "$type": "L2",
+          "B": {
+            "$type": "L3",
+            "C": {
+              "$type": "Leaf",
+              "X": 8
+            }
+          }
+        }
+      },
+      "Tail": "y"
+    }
+  ]
+}

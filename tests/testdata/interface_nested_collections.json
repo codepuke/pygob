@@ -1,0 +1,91 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "$type": "Outer",
+      "I": {
+        "$type": "Bag",
+        "ByName": {
+          "k": {
+            "$type": "Inner",
+            "J": {
+              "$type": "L1",
+              "A": {
+                "$type": "Leaf",
+                "X": 3
+              }
+            }
+          }
+        },
+        "Items": [
+          {
+            "$type": "Leaf",
+            "X": 1
+          },
+          {
+            "$type": "Inner",
+            "J": {
+              "$type": "Leaf",
+              "X": 2
+            }
+          },
+          5,
+          "s",
+          [
+            1,
+            2
+          ],
+          null
+        ]
+      },
+      "Tail": "t"
+    },
+    {
+      "$type": "Outer",
+      "I": {
+        "$type": "Bag",
+        "ByName": {
+          "m": {
+            "$type": "L1",
+            "A": 6
+          }
+        },
+        "Items": [
+          {
+            "$type": "Inner",
+            "J": {
+              "$type": "Leaf",
+              "X": 4
+            }
+          },
+          {
+            "$type": "Leaf",
+            "X": 5
+          }
+        ]
+      },
+      "Tail": "u"
+    },
+    {
+      "$type": "Outer",
+      "I": [
+        {
+          "$type": "Leaf",
+          "X": 9
+        },
+        {
+          "n": {
+            "$type": "Inner",
+            "J": "deep"
+          }
+        }
+      ],
+      "Tail": "v"
+    },
+    {
+      "$type": "Outer",
+      "I": 42,
+      "Tail": "w"
+    }
+  ]
+}

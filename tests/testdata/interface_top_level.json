@@ -1,0 +1,23 @@
+{
+  "type": "stream",
+  "values": [
+    {
+      "$type": "Leaf",
+      "X": 3
+    },
+    {
+      "$type": "Inner",
+      "J": {
+        "$type": "L1",
+        "A": {
+          "$type": "Leaf",
+          "X": 4
+        }
+      }
+    },
+    {
+      "$type": "Leaf",
+      "X": 3
+    }
+  ]
+}

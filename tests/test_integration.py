@@ -35,7 +35,8 @@ from pygob import (
     Schema,
     UInt,
 )
-from tests.conftest import all_testdata_names, load_testdata
+from pygob.exceptions import EndOfStreamError
+from tests.conftest import all_testdata_names, load_testdata, tree
 
 TESTDATA = Path(__file__).parent / "testdata"
 
@@ -214,7 +215,13 @@ def test_decode_testdata(name: str) -> None:
     gob_bytes, spec = load_testdata(name)
     dec = Decoder(io.BytesIO(gob_bytes))
 
-    if name in _MULTI_MESSAGE_CASES:
+    if isinstance(spec, dict) and spec["type"] == "stream":
+        # spec["values"] is what encoding/gob decodes from the stream.
+        decoded = [tree(dec.decode()) for _ in spec["values"]]
+        assert decoded == spec["values"]
+        with pytest.raises(EndOfStreamError):
+            dec.decode()
+    elif name in _MULTI_MESSAGE_CASES:
         # spec is a list of struct specs
         assert isinstance(spec, list)
         results = []
