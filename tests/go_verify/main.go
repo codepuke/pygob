@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,66 @@ type HasUUID struct {
 type EventDuration struct {
 	Name    string
 	Timeout time.Duration
+}
+
+// --- Types for nested interface values (as in generate_testdata.go) ---
+
+// Leaf is the innermost concrete value.
+type Leaf struct{ X int }
+
+// Inner holds an interface inside an interface value.
+type Inner struct{ J interface{} }
+
+// Outer is the top-level value: an interface field followed by another field.
+type Outer struct {
+	I    interface{}
+	Tail string
+}
+
+// L1, L2 and L3 nest interfaces three levels below Outer.
+type L1 struct{ A interface{} }
+type L2 struct{ B interface{} }
+type L3 struct{ C interface{} }
+
+// Bag holds interfaces in a slice and a map.
+type Bag struct {
+	Items  []interface{}
+	ByName map[string]interface{}
+}
+
+// tree renders a decoded value as JSON-ready data: a struct becomes an object
+// of its fields plus "$type", its type name; an interface or pointer becomes
+// what it holds (null if nil); map keys become strings. It matches tree in
+// generate_testdata.go and in tests/conftest.py.
+func tree(v reflect.Value) interface{} {
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() {
+			return nil
+		}
+		return tree(v.Elem())
+	case reflect.Struct:
+		m := map[string]interface{}{"$type": v.Type().Name()}
+		for i := 0; i < v.NumField(); i++ {
+			m[v.Type().Field(i).Name] = tree(v.Field(i))
+		}
+		return m
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, v.Len())
+		for i := range out {
+			out[i] = tree(v.Index(i))
+		}
+		return out
+	case reflect.Map:
+		m := map[string]interface{}{}
+		iter := v.MapRange()
+		for iter.Next() {
+			m[fmt.Sprint(iter.Key().Interface())] = tree(iter.Value())
+		}
+		return m
+	default:
+		return v.Interface()
+	}
 }
 
 // --- Result type ---
@@ -293,6 +354,25 @@ func run(testName string, data []byte) {
 		}
 		writeOK([]interface{}{v1, v2})
 
+	// --- Nested interface values ---
+	// Every Outer value in the stream, rendered by tree, up to a clean io.EOF.
+	case "outer_stream":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		values := []interface{}{}
+		for {
+			var v Outer
+			err := dec.Decode(&v)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", len(values), err))
+				return
+			}
+			values = append(values, tree(reflect.ValueOf(v)))
+		}
+		writeOK(values)
+
 	// --- BinaryMarshaler: time.Time ---
 	case "scalar_time":
 		v, err := decode[time.Time](data)
@@ -342,6 +422,12 @@ func run(testName string, data []byte) {
 func main() {
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
+	gob.Register(Leaf{})
+	gob.Register(Inner{})
+	gob.Register(L1{})
+	gob.Register(L2{})
+	gob.Register(L3{})
+	gob.Register(Bag{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")

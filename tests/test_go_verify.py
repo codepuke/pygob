@@ -15,7 +15,7 @@ import io
 import pytest
 
 from pygob.encoder import Encoder
-from pygob.types import GobStruct, Schema, UInt
+from pygob.types import GobStruct, MapOf, Schema, SliceOf, UInt
 from pygob.wire import BOOL, BYTES, COMPLEX, FLOAT, INT, INTERFACE, STRING, UINT
 
 
@@ -365,3 +365,89 @@ def test_go_verify_interface_value(go_verify):
     assert result["value"]["Name"] == "test"
     assert result["value"]["Value"]["X"] == 1
     assert result["value"]["Value"]["Y"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Nested interface values
+# ---------------------------------------------------------------------------
+
+_LEAF = Schema("Leaf", X=INT)
+_INNER = Schema("Inner", J=INTERFACE)
+_OUTER = Schema("Outer", I=INTERFACE, Tail=STRING)
+_L1 = Schema("L1", A=INTERFACE)
+_L2 = Schema("L2", B=INTERFACE)
+_L3 = Schema("L3", C=INTERFACE)
+_BAG = Schema("Bag", Items=SliceOf(INTERFACE), ByName=MapOf(STRING, INTERFACE))
+
+
+def _gs(schema: Schema, **fields) -> GobStruct:
+    return GobStruct(schema.name, schema, **fields)
+
+
+def _leaf(x: int) -> GobStruct:
+    return _gs(_LEAF, X=x)
+
+
+def _outer(i, tail: str) -> GobStruct:
+    return _gs(_OUTER, I=i, Tail=tail)
+
+
+# Each shape is a list of Outer values encoded to one stream.  Every shape
+# but the last repeats, so the stream holds a second occurrence of each type.
+_NESTED_SHAPES = {
+    "two-levels": [
+        _outer(_gs(_INNER, J=_leaf(1)), "a"),
+        _outer(_gs(_INNER, J=_leaf(2)), "b"),
+        _outer(None, "c"),
+    ],
+    "four-levels": [
+        _outer(_gs(_L1, A=_gs(_L2, B=_gs(_L3, C=_leaf(7)))), "x"),
+        _outer(_gs(_L1, A=_gs(_L2, B=_gs(_L3, C=_leaf(8)))), "y"),
+    ],
+    "collections": [
+        _outer(_gs(_BAG, Items=[_leaf(1), _gs(_INNER, J=_leaf(2)), None],
+                   ByName={"k": _gs(_INNER, J=_gs(_L1, A=_leaf(3)))}), "t"),
+        _outer(_gs(_BAG, Items=[_gs(_L1, A=_leaf(4))], ByName={"m": _leaf(5)}), "u"),
+    ],
+    "mixed": [
+        _outer(_leaf(1), "p"),
+        _outer(_gs(_INNER, J=_gs(_INNER, J=_leaf(2))), "q"),
+        _outer(_gs(_BAG, Items=[_gs(_INNER, J=_leaf(3))], ByName={}), "r"),
+        _outer(_leaf(4), "s"),
+    ],
+}
+
+
+def _encode_outers(values: list) -> bytes:
+    buf = io.BytesIO()
+    enc = Encoder(buf)
+    for schema in (_LEAF, _INNER, _L1, _L2, _L3, _BAG):
+        enc.register(f"main.{schema.name}", schema)
+    for value in values:
+        enc.encode(value)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("shape", list(_NESTED_SHAPES))
+def test_go_verify_interface_nested(go_verify, shape: str):
+    """Interfaces holding structs holding interfaces of types new to the stream.
+
+    Go decodes every value pygob encodes, the second occurrence of each type
+    included, and so does pygob.
+    """
+    from pygob.decoder import Decoder
+    from pygob.exceptions import EndOfStreamError
+    from tests.conftest import tree
+
+    values = _NESTED_SHAPES[shape]
+    data = _encode_outers(values)
+    expected = [tree(v) for v in values]
+
+    dec = Decoder(io.BytesIO(data))
+    assert [tree(dec.decode()) for _ in values] == expected
+    with pytest.raises(EndOfStreamError):
+        dec.decode()
+
+    result = go_verify("outer_stream", data)
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == expected
