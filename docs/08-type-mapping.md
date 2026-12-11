@@ -54,7 +54,8 @@ title: Type Mapping & Limitations
 
 ```
 GobError (base)
-├── GobDecodeError   truncated stream, unknown type id, malformed data, end of stream
+├── GobDecodeError   truncated stream, unknown type id, malformed data, too deep
+│   └── EndOfStreamError   the stream ended cleanly, where a value would begin
 └── GobEncodeError   unsupported type, missing registration, schema error
 ```
 

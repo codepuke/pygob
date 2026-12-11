@@ -25,6 +25,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+import pytest
+
 import pygob
 from pygob import (
     DEFAULT_CODECS,
@@ -33,6 +35,7 @@ from pygob import (
     GOB_STRING,
     Decoder,
     Encoder,
+    EndOfStreamError,
     GobDecodeError,
     GobStruct,
     Schema,
@@ -263,7 +266,8 @@ def test_stream_multiple_values():
 
 
 def test_end_of_stream():
-    """decode() raises GobDecodeError once the stream is exhausted."""
+    """decode() raises EndOfStreamError once the stream is exhausted, and a
+    plain GobDecodeError when it is cut short."""
     schema = Schema("Point", X=GOB_INT, Y=GOB_INT)
     buf = io.BytesIO()
     enc = Encoder(buf)
@@ -277,12 +281,20 @@ def test_end_of_stream():
     try:
         while True:
             records.append(dec.decode())
-    except GobDecodeError:
-        pass    # stream exhausted
+    except EndOfStreamError:
+        pass    # stream exhausted; a truncated stream raises GobDecodeError
     # snippet:end
 
     assert len(records) == 2
     assert [r.X for r in records] == [3, 5]
+
+    # Cut inside the second value, the same loop lets the error through.
+    truncated = io.BytesIO(buf.getvalue()[:-2])
+    dec = Decoder(truncated)
+    assert dec.decode().X == 3
+    with pytest.raises(GobDecodeError) as excinfo:
+        dec.decode()
+    assert not isinstance(excinfo.value, EndOfStreamError)
 
 
 # ---------------------------------------------------------------------------

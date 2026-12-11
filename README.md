@@ -240,10 +240,10 @@ p1 = dec.decode()   # GobStruct(X=1, Y=2)
 p2 = dec.decode()   # GobStruct(X=3, Y=4)
 ```
 
-`decode()` raises `GobDecodeError` when the stream is exhausted. To read until end-of-stream, wrap in a try/except:
+`decode()` raises `EndOfStreamError` when the stream is exhausted. To read until end-of-stream, wrap in a try/except:
 
 ```python
-from pygob import Decoder, GobDecodeError
+from pygob import Decoder, EndOfStreamError
 import io
 
 dec = Decoder(buf)
@@ -251,13 +251,15 @@ records = []
 try:
     while True:
         records.append(dec.decode())
-except GobDecodeError:
-    pass  # stream exhausted
+except EndOfStreamError:
+    pass  # stream exhausted; a truncated stream raises GobDecodeError
 ```
+
+`EndOfStreamError` subclasses `GobDecodeError`, and only a stream that stops exactly where a new value would begin raises it. A stream cut anywhere else raises a plain `GobDecodeError`.
 
 ## Interface values
 
-For **Go→Python decoding**, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing:
+For **Go→Python decoding**, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing, however deeply interfaces nest:
 
 ```python
 from pygob import Decoder
@@ -559,13 +561,15 @@ except GobDecodeError as e:
 
 ```
 GobError (base)
-├── GobDecodeError   (truncated stream, unknown type ID, malformed data, end of stream)
+├── GobDecodeError   (truncated stream, unknown type ID, malformed data, nesting too deep)
+│   └── EndOfStreamError   (the stream ended cleanly, where a value would begin)
 └── GobEncodeError   (unsupported type, missing required fields, schema error)
 ```
 
 | Exception | When raised |
 |---|---|
-| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, end of stream |
+| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, nesting deeper than `max_depth` or Python's recursion limit |
+| `EndOfStreamError` | `decode()` called after the last value of a cleanly ended stream |
 | `GobEncodeError` | Type mismatch, missing required fields |
 
 ---

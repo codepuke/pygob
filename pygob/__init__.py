@@ -8,7 +8,7 @@ from typing import Any
 from pygob.codecs import DEFAULT_CODECS, Codec
 from pygob.decoder import Decoder
 from pygob.encoder import Encoder
-from pygob.exceptions import GobDecodeError, GobEncodeError, GobError
+from pygob.exceptions import EndOfStreamError, GobDecodeError, GobEncodeError, GobError
 from pygob.types import (
     GOB_BOOL,
     GOB_BYTES,
@@ -60,6 +60,7 @@ __all__ = [
     # Exceptions
     "GobError",
     "GobDecodeError",
+    "EndOfStreamError",
     "GobEncodeError",
     # Codecs
     "Codec",
@@ -125,7 +126,9 @@ def decode(data: bytes, *, codecs: "dict | None" = None) -> Any:
         The decoded Python value.
 
     Raises:
-        GobDecodeError: if *data* is malformed or the type is unknown.
+        EndOfStreamError: if *data* is empty.
+        GobDecodeError: if *data* is truncated or malformed, or the type is
+            unknown.
     """
     buf = BytesIO(data)
     dec = Decoder(buf, codecs=codecs)

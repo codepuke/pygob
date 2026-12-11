@@ -25,11 +25,23 @@ against a Go-generated file is only meaningful for scalars.
 
 ## Decoding until the stream is exhausted
 
-`decode()` raises `GobDecodeError` when there is nothing left to read, so a
+`decode()` raises `EndOfStreamError` when there is nothing left to read, so a
 read-everything loop is a `try`/`except`:
 
 :::examples end-of-stream
 
+Only a stream that stops exactly where a new value would begin ends cleanly. One
+cut anywhere else (inside a message, or between a value's type definitions and
+the value itself) raises a plain `GobDecodeError`, which the loop above lets
+through. `EndOfStreamError` is a subclass of `GobDecodeError`, so a loop that
+catches the broader class still terminates; it just cannot tell a finished
+stream from a damaged one.
+
 Any file-like object works — a real file, a socket wrapped in a file object, or a
 `BytesIO`. `Decoder` reads only as far as each message requires, so it can be
 pointed at a stream that is still being written.
+
+One value can span several messages. When a value holds an interface whose
+concrete type the stream has not defined yet, Go's encoder ends the message
+after that type's definition and carries on with the value in the next one;
+`decode()` follows it across, and returns once the whole value has arrived.

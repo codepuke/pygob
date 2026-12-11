@@ -11,6 +11,7 @@ from pygob import (
     GOB_INT,
     GOB_STRING,
     GOB_UINT,
+    EndOfStreamError,
     GobDecodeError,
     GobEncodeError,
     GobEncoded,
@@ -47,6 +48,8 @@ def test_type_constants():
 def test_exception_hierarchy():
     assert issubclass(GobDecodeError, GobError)
     assert issubclass(GobEncodeError, GobError)
+    # A loop that ends on any GobDecodeError still ends at a clean end.
+    assert issubclass(EndOfStreamError, GobDecodeError)
 
 
 # ---------------------------------------------------------------------------

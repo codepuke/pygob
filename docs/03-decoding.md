@@ -44,7 +44,8 @@ re-encoding, use `UInt` to restore the unsigned encoding.
 ## Errors
 
 `decode()` raises `GobDecodeError` for a truncated stream, an unknown type id,
-malformed data, or a read past end-of-stream.
+or malformed data, and its subclass `EndOfStreamError` when the stream has
+ended cleanly.
 
 ```python
 import pygob
@@ -58,3 +59,31 @@ except GobDecodeError as e:
 
 End-of-stream raising rather than returning a sentinel is what makes the
 [read-until-exhausted loop](streams) work.
+
+## Untrusted input
+
+Every count and length in a gob stream comes from the stream, so the decoder
+treats none of them as a promise. A slice that claims a billion elements in a
+ten-byte message fails when the bytes run out, without allocating anything for
+the elements that are not there; a message is read in bounded chunks, so a
+forged length costs only what actually arrives. Messages of 1 GiB or more are
+refused outright, as `encoding/gob` refuses them. Type ids outside Go's `int32`
+range, a type defined twice, and struct field numbers past the last field are
+all rejected rather than wrapped or skipped.
+
+Nesting is bounded too. A self-referential type such as `type S []S` lets a
+stream nest one level per byte, so `Decoder` stops at `max_depth` levels
+(structs, slices, arrays, maps and interfaces each count one) and raises
+`GobDecodeError`:
+
+```python
+from pygob import Decoder
+
+dec = Decoder(f, max_depth=100)   # the default is 10,000
+```
+
+Python's own recursion limit (`sys.getrecursionlimit()`, 1,000 frames by
+default) usually binds first: each level costs two or three frames, so at the
+default limit decoding stops roughly 400 to 500 levels down. That too surfaces
+as `GobDecodeError`, never as `RecursionError`. To decode legitimately deeper
+data, raise both limits.
