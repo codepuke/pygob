@@ -15,6 +15,7 @@ import io
 
 import pytest
 
+import pygob
 from pygob.codec import decode_uint, encode_int, encode_string, encode_uint
 from pygob.decoder import Decoder
 from pygob.encoder import Encoder
@@ -765,6 +766,75 @@ def test_struct_elements_cannot_outnumber_bytes():
     data = empty + many + _value(_S + 1, b"\x00" + encode_uint(2**60) + b"\x00")
     with pytest.raises(GobDecodeError, match="elements announced, 1 present"):
         Decoder(io.BytesIO(data)).decode()
+
+
+# ---------------------------------------------------------------------------
+# Zero-value amplification → GobDecodeError
+# ---------------------------------------------------------------------------
+
+
+def _wide_body(n: int) -> bytes:
+    """The body of a message defining struct W with *n* int fields."""
+    field = encode_uint(1) + encode_int(INT) + encode_uint(0)
+    fields = b"".join(encode_uint(1) + encode_string(f"F{i}") + field for i in range(n))
+    struct_t = encode_uint(1) + _common("W", _S) + encode_uint(1) + encode_uint(n) + fields + encode_uint(0)
+    return encode_int(-_S) + encode_uint(3) + struct_t + encode_uint(0)
+
+
+def test_wide_struct_values_exhaust_the_zero_budget():
+    """One 50,000-field definition, then 3-byte values that set no field: each
+    would build 50,000 zeros. The budget (1 Mi slots, plus 64 per byte of
+    message read) stops the stream after a bounded number of values."""
+    from pygob.decoder import ZERO_BUDGET_PER_BYTE, ZERO_BUDGET_START
+
+    definition = _wide_body(50_000)
+    value = encode_int(_S) + b"\x00"
+    dec = Decoder(io.BytesIO(_msg(definition) + _msg(value) * 5_000))
+    decoded = 0
+    with pytest.raises(GobDecodeError, match=r"zero-value budget exhausted by struct 'W' \(50000 fields\)"):
+        while True:
+            dec.decode()
+            decoded += 1
+    # Each value is refused once the slots it needs outnumber those earned.
+    earned = ZERO_BUDGET_START + ZERO_BUDGET_PER_BYTE * (len(definition) + (decoded + 1) * len(value))
+    assert decoded * 50_000 <= earned < (decoded + 1) * 50_000
+    assert decoded < 1_000
+
+
+def test_wide_struct_elements_exhaust_the_zero_budget():
+    """The same inside one message: a slice of 2,000-field structs, one byte
+    each. The message's bytes pay for some of them, not all."""
+    data = _msg(_wide_body(2_000)) + _define(_S + 1, _wire_slice(_S + 1, _S))
+    data += _value(_S + 1, b"\x00" + encode_uint(2_000) + b"\x00" * 2_000)
+    with pytest.raises(GobDecodeError, match="zero-value budget exhausted"):
+        Decoder(io.BytesIO(data)).decode()
+
+
+def test_wide_struct_values_that_carry_data_decode():
+    """A legitimate stream of wide, mostly-zero structs is well within budget:
+    a slice of 10,000 values of a 300-field struct, two fields set in each."""
+    data = _define(_S, _wire_struct("Wide", _S, [(f"F{i}", INT) for i in range(300)]))
+    data += _define(_S + 1, _wire_slice(_S + 1, _S))
+    rows = b"".join(
+        encode_uint(1) + encode_int(i) + encode_uint(299) + encode_int(i * 7) + encode_uint(0)
+        for i in range(10_000)
+    )
+    decoded = Decoder(io.BytesIO(data + _value(_S + 1, b"\x00" + encode_uint(10_000) + rows))).decode()
+    assert len(decoded) == 10_000
+    assert decoded[9_999].F299 == 69_993 and decoded[9_999].F150 == 0
+
+
+def test_zero_values_are_not_shared():
+    """Values copied from a type's zero template get their own lists and maps."""
+    from pygob.types import MapOf, SliceOf
+
+    schema = Schema("Holder", N=INT, L=SliceOf(INT), M=MapOf(STRING, INT))
+    data = pygob.encode([GobStruct("Holder", schema, N=1)] * 2, elem_type=schema)
+    first, second = Decoder(io.BytesIO(data)).decode()
+    assert first == second == {"N": 1, "L": [], "M": {}}
+    first.L.append(1)
+    first.M["a"] = 1
+    assert second == {"N": 1, "L": [], "M": {}}
 
 
 # ---------------------------------------------------------------------------

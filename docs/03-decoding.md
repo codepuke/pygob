@@ -20,7 +20,7 @@ with open("my_file.gob", "rb") as f:
 Scalars decode to `int`, `float`, `bool`, `str`, `bytes`, and `complex`; slices
 and arrays to `list`; maps to `dict`. The one rich type is `GobStruct`. A map
 key is decoded hashable, so a struct key is a `FrozenGobStruct` and an array key
-a `tuple` (see [Collections](collections)).
+a `tuple` (see Collections).
 
 ## `GobStruct`
 
@@ -111,3 +111,15 @@ default) usually binds first: each level costs two or three frames, so at the
 default limit decoding stops roughly 400 to 500 levels down. That too surfaces
 as `GobDecodeError`, never as `RecursionError`. To decode legitimately deeper
 data, raise both limits.
+
+A struct value holds a zero for every field its type declares, sent or not, as
+in Go, and those zeros cost work and memory that the stream does not pay for in
+bytes. A stream could define a struct of 50,000 fields once and then send
+thousands of three-byte values that set none of them. So each `Decoder` keeps a
+budget of field slots, a constant rather than an option: it starts at 1 Mi
+(1,048,576), every message read adds 64 per byte, and every struct value
+decoded spends its declared field count. A stream that overdraws it raises
+`GobDecodeError`. Real data stays far inside it: a slice of 10,000 values of a
+300-field struct with two small fields set in each uses about a third of its
+budget. Only values that are almost entirely zero, averaging less than one
+byte per 64 declared fields beyond the first million slots, reach the limit.

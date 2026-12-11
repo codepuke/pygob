@@ -51,6 +51,15 @@ MAX_MESSAGE_SIZE = 1 << 30
 #: Default limit on how deeply values may nest (see ``Decoder(max_depth=...)``).
 DEFAULT_MAX_DEPTH = 10_000
 
+#: Every struct value the decoder builds holds a zero value for each field
+#: its type declares, sent or not, as in Go.  A stream can declare a struct
+#: of many fields and then send many values that set none of them, a byte or
+#: two each, so the work done is bounded by a budget of field slots: it
+#: starts at ZERO_BUDGET_START, every message read adds ZERO_BUDGET_PER_BYTE
+#: per byte, and every struct value decoded spends its declared field count.
+ZERO_BUDGET_START = 1 << 20
+ZERO_BUDGET_PER_BYTE = 64
+
 # The lowest type ID a stream may define; IDs below it are gob's own.
 _FIRST_DEFINABLE_ID = 64
 
@@ -168,6 +177,11 @@ class Decoder:
                 self._codec_registry[type_name] = codec.decode
         # Schemas for decoded structs, built once per struct type ID.
         self._schemas: dict[int, Schema] = {}
+        # Zero-value templates for decoded structs, built once per struct type
+        # ID: the immutable zeros, and the fields that need a fresh [] or {}.
+        self._templates: dict[int, tuple[dict[str, Any], list[tuple[str, type]]]] = {}
+        # Field slots struct values may still fill (see ZERO_BUDGET_START).
+        self._zero_budget = ZERO_BUDGET_START
         # The message being decoded.  A value that holds an interface can
         # continue into later messages, so this is shared, not per message.
         self._cur = BufferReader()
@@ -264,6 +278,7 @@ class Decoder:
             raise GobDecodeError(
                 f"unexpected EOF: message of {count} bytes ends after {len(body)}"
             )
+        self._zero_budget += ZERO_BUDGET_PER_BYTE * count
         return body
 
     def _read_upto(self, n: int) -> bytes:
@@ -480,10 +495,26 @@ class Decoder:
         """Decode a struct value, building a GobStruct.
 
         Reads delta-encoded field numbers until a zero delta terminates the
-        struct.  Fields not present in the stream get Python zero values.
+        struct.  Fields not present in the stream get Python zero values,
+        copied from the type's template; each costs a slot of the zero-value
+        budget (see ``ZERO_BUDGET_START``).
         """
         fields = struct_t.fields
-        values: dict[str, Any] = {f.name: self._zero_value_for(f.id) for f in fields}
+        self._zero_budget -= len(fields)
+        if self._zero_budget < 0:
+            raise GobDecodeError(
+                f"zero-value budget exhausted by struct {struct_t.common.name!r} "
+                f"({len(fields)} fields): the stream's struct values declare more "
+                f"fields than {ZERO_BUDGET_START:,} plus {ZERO_BUDGET_PER_BYTE} per "
+                "byte read allow, so it is refused as an amplification attack"
+            )
+        template = self._templates.get(type_id)
+        if template is None:
+            template = self._struct_template(type_id, struct_t)
+        zeros, mutable = template
+        values = dict(zeros)
+        for name, factory in mutable:
+            values[name] = factory()
         field_num = -1
         # Like encoding/gob, take the end of the message as the end of the
         # struct; every encoder writes the 0 terminator anyway.
@@ -584,6 +615,32 @@ class Decoder:
                     f"map key of type {type(key).__name__} is not hashable in Python"
                 ) from None
         return result
+
+    def _struct_template(
+        self, type_id: int, struct_t: StructWireType
+    ) -> tuple[dict[str, Any], list[tuple[str, type]]]:
+        """Return the zero values of struct *type_id*'s fields, caching them.
+
+        The zeros a value can share (numbers, strings, ``None``) are in the
+        dict; a slice, array or map field needs a fresh ``[]`` or ``{}`` per
+        value, so those are listed with the factory to call.  A template is
+        cached only if every field's type is defined, since a type the stream
+        defines later could change a zero from ``None`` to ``[]``.
+        """
+        zeros: dict[str, Any] = {}
+        mutable: list[tuple[str, type]] = []
+        known = True
+        for f in struct_t.fields:
+            zero = self._zero_value_for(f.id)
+            if isinstance(zero, (list, dict)):
+                mutable.append((f.name, type(zero)))
+                zero = None  # replaced in every copy
+            zeros[f.name] = zero
+            known = known and f.id in self._type_registry
+        template = (zeros, mutable)
+        if known:
+            self._templates[type_id] = template
+        return template
 
     def _zero_value_for(self, type_id: int) -> Any:
         """Return the Python zero value corresponding to a gob type ID.
