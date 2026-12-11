@@ -16,9 +16,9 @@ title: Type Mapping & Limitations
 | `string` | `str` | `str` |
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
-| `[N]T` | `list` | `list` (with `array_length`) |
+| `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
-| `struct` | `GobStruct` | `dict` + `Schema`, `GobStruct`, or `@gobstruct` dataclass |
+| `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value | registered concrete type — see [Interface Values](interfaces) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime`, or `GobEncoded` beyond its range | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |

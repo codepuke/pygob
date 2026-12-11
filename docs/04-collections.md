@@ -21,6 +21,39 @@ Go map iteration order is unspecified, so two encodings of the same map may
 differ byte-for-byte while both being correct. Compare decoded values, never
 bytes, when maps are involved.
 
+### Struct, array and marshaler keys
+
+Go allows a struct or an array as a map key (`map[Point]int`,
+`map[[2]int]string`), but a Python `dict` key must be hashable. So a key
+decodes in hashable form: a struct as a `FrozenGobStruct`, an array as a
+`tuple`, at any depth and inside an `interface{}` key too, and a marshaler such
+as `uuid.UUID` as a `GobEncoded` (or its codec's value, such as `uuid.UUID`).
+
+`FrozenGobStruct` reads like a `GobStruct` and equals one with the same type
+name and fields, as a `frozenset` equals a `set`, but it cannot be changed. Its
+hash ignores field order. The encoder takes either, and takes a `tuple` as an
+array, so a decoded map re-encodes as it is:
+
+```python
+import pygob
+from pygob import FrozenGobStruct, Schema, GOB_INT
+
+PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
+data = pygob.encode({FrozenGobStruct("Point", PointSchema, X=3, Y=4): "here"})
+
+places = pygob.decode(data)
+key = next(iter(places))
+print(key)   # FrozenGobStruct('Point', X=3, Y=4)
+print(places[FrozenGobStruct(key.gob_type, key.gob_schema, X=3, Y=4)])   # here
+
+print(pygob.decode(pygob.encode({(1, 2): "a"})))   # {(1, 2): 'a'}
+```
+
+Build a lookup key from the decoded key's `gob_type`, as above, rather than
+from the Go type name: Go sends a struct type that it first reached as a map
+key or element with an empty name, so `gob_type` may be `""`. A key taken from
+iterating over the map always works.
+
 ## Arrays
 
 Gob distinguishes a fixed-size array from a slice. Pass `array_length` to encode

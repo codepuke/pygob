@@ -11,7 +11,16 @@ if TYPE_CHECKING:
 from pygob.codec import BufferReader
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
 from pygob.codecs import Unrepresentable
-from pygob.types import ArrayOf, GobEncoded, GobStruct, MapOf, Marshaler, Schema, SliceOf
+from pygob.types import (
+    ArrayOf,
+    FrozenGobStruct,
+    GobEncoded,
+    GobStruct,
+    MapOf,
+    Marshaler,
+    Schema,
+    SliceOf,
+)
 from pygob.wire import (
     ARRAY_TYPE,
     BOOL,
@@ -130,6 +139,8 @@ class Decoder:
         self._cur = BufferReader()
         self._max_depth = max_depth
         self._depth = 0
+        # Above zero while a map key is decoded: composites decode hashable.
+        self._in_key = 0
 
     def register(self, name: str, schema: Any) -> None:
         """Register a concrete type name for interface value decoding.
@@ -360,6 +371,7 @@ class Decoder:
         # Like encoding/gob, drop whatever a failed decode left unread.
         self._cur.reset(b"")
         self._depth = 0
+        self._in_key = 0
         try:
             type_id = self._decode_type_sequence(self._cur, in_interface=False)
             return self._decode_value(type_id, self._cur)
@@ -409,8 +421,6 @@ class Decoder:
                 return self._decode_interface(cur)
             if wt.struct_t is not None:
                 return self._decode_struct(type_id, wt.struct_t, cur)
-            if wt.slice_t is not None:
-                return self._decode_list(wt.slice_t.elem, cur.read_uint(), cur)
             if wt.array_t is not None:
                 count = cur.read_uint()
                 if count != wt.array_t.len:
@@ -418,7 +428,15 @@ class Decoder:
                         f"array of type_id {type_id} has {count} elements, "
                         f"its type says {wt.array_t.len}"
                     )
-                return self._decode_list(wt.array_t.elem, count, cur)
+                items = self._decode_list(wt.array_t.elem, count, cur)
+                return tuple(items) if self._in_key else items
+            if self._in_key:
+                raise GobDecodeError(
+                    f"map key holds a {'slice' if wt.slice_t is not None else 'map'} "
+                    f"(type_id {type_id}), which is not hashable; Go does not allow one either"
+                )
+            if wt.slice_t is not None:
+                return self._decode_list(wt.slice_t.elem, cur.read_uint(), cur)
             assert wt.map_t is not None  # decode_wire_type guarantees one variant
             return self._decode_map(wt.map_t.key, wt.map_t.elem, cur)
         finally:
@@ -447,9 +465,15 @@ class Decoder:
                 )
             field = fields[field_num]
             values[field.name] = self._decode_typed(field.id, cur)
-        result = GobStruct(struct_t.common.name, self._struct_schema(type_id, struct_t))
-        result._fields.update(values)  # field names come from the stream: no kwargs
-        return result
+        schema = self._struct_schema(type_id, struct_t)
+        if self._in_key:
+            # A field nothing was sent for holds a zero list; Go never omits an
+            # array, and a key cannot hold a slice, so it is an empty array.
+            for name, value in values.items():
+                if type(value) is list:
+                    values[name] = tuple(value)
+            return FrozenGobStruct._of(struct_t.common.name, schema, values)
+        return GobStruct._of(struct_t.common.name, schema, values)
 
     def _decode_interface(self, cur: BufferReader) -> Any:
         """Decode an interface value in place.
@@ -499,7 +523,13 @@ class Decoder:
         return result
 
     def _decode_map(self, key_type_id: int, elem_type_id: int, cur: BufferReader) -> dict:
-        """Decode a map: a uint count, then that many (key, value) pairs."""
+        """Decode a map: a uint count, then that many (key, value) pairs.
+
+        A key is decoded in hashable form, as a Python ``dict`` requires: a
+        struct as a :class:`FrozenGobStruct` and an array as a ``tuple``, at
+        any depth, inside an interface key too.  A key holding a slice or a
+        map, which Go does not allow, is an error.
+        """
         count = cur.read_uint()
         result: dict = {}
         for i in range(count):
@@ -507,7 +537,11 @@ class Decoder:
                 raise GobDecodeError(
                     f"unexpected end of message: {count} map entries announced, {i} present"
                 )
-            key = self._decode_typed(key_type_id, cur)
+            self._in_key += 1
+            try:
+                key = self._decode_typed(key_type_id, cur)
+            finally:
+                self._in_key -= 1
             value = self._decode_typed(elem_type_id, cur)
             try:
                 result[key] = value

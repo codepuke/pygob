@@ -111,6 +111,13 @@ func eventView(e Event) map[string]interface{} {
 	}
 }
 
+// Span holds a struct and an array; it is used as a map key (as in
+// generate_testdata.go).
+type Span struct {
+	From  Point
+	Steps [2]int
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer (as in generate_testdata.go).
@@ -194,6 +201,16 @@ func writeErr(msg string) {
 func decode[T any](data []byte) (T, error) {
 	var v T
 	return v, gob.NewDecoder(bytes.NewReader(data)).Decode(&v)
+}
+
+// decodeOne decodes one T from data and writes it rendered by tree.
+func decodeOne[T any](data []byte) {
+	v, err := decode[T](data)
+	if err != nil {
+		writeErr(err.Error())
+		return
+	}
+	writeOK(tree(reflect.ValueOf(v)))
 }
 
 // decodeStream decodes every value in data as a T, up to a clean io.EOF, and
@@ -436,6 +453,25 @@ func run(testName string, data []byte) {
 	case "ping_stream":
 		decodeStream[Ping](data)
 
+	// --- Composite map keys, rendered by tree (keys by fmt.Sprint) ---
+	case "map_struct_key":
+		decodeOne[map[Point]int](data)
+
+	case "map_unnamed_struct_key":
+		decodeOne[map[Span]string](data)
+
+	case "map_array_key":
+		decodeOne[map[[2]int]string](data)
+
+	case "map_uuid_key":
+		decodeOne[map[uuid.UUID]int](data)
+
+	case "map_time_key":
+		decodeOne[map[time.Time]int](data)
+
+	case "map_interface_key":
+		decodeOne[map[interface{}]int](data)
+
 	// --- Marshaler fields: every Event in the stream, rendered by eventView ---
 	case "event_stream":
 		dec := gob.NewDecoder(bytes.NewReader(data))
@@ -509,6 +545,7 @@ func main() {
 	gob.Register(L2{})
 	gob.Register(L3{})
 	gob.Register(Bag{})
+	gob.Register(Span{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")

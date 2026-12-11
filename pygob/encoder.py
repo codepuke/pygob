@@ -21,7 +21,7 @@ from pygob.exceptions import GobEncodeError
 from pygob.types import (
     ArrayOf,
     GobEncoded,
-    GobStruct,
+    GobStructBase,
     MapOf,
     Marshaler,
     Schema,
@@ -370,6 +370,7 @@ class Encoder:
         * ``list`` → gob slice (default) or gob array when *array_length* is
           given.  Element type is inferred from the first element, or may be
           supplied via *elem_type* (required for empty lists).
+        * ``tuple`` → gob array of its length, as a decoded array map key is.
         * ``dict`` → gob map.  Key and element types are inferred from the
           first entry, or may be supplied via *key_type* / *elem_type*
           (both required for empty dicts).
@@ -394,7 +395,7 @@ class Encoder:
             self.encode_gob_encoded(value, value.type_name)
             return
 
-        if isinstance(value, GobStruct) and schema is None:
+        if isinstance(value, GobStructBase) and schema is None:
             type_id = self._emit_type_definition(value.gob_schema)
             payload = self._encode_struct_payload(value, value.gob_schema)
             self._emit_value(type_id, payload)
@@ -410,7 +411,7 @@ class Encoder:
                 return
 
         if schema is not None:
-            if not isinstance(value, (dict, GobStruct)):
+            if not isinstance(value, (dict, GobStructBase)):
                 raise GobEncodeError(
                     f"struct encoding requires a dict or GobStruct, got {type(value).__name__!r}"
                 )
@@ -435,8 +436,10 @@ class Encoder:
             self._emit_value(STRING, b"\x00" + encode_string(value))
         elif isinstance(value, bytes):
             self._emit_value(BYTES, b"\x00" + encode_bytes(value))
-        elif isinstance(value, list):
-            resolved_elem = self._resolve_elem_type(value, elem_type, "list")
+        elif isinstance(value, (list, tuple)):
+            if isinstance(value, tuple) and array_length is None:
+                array_length = len(value)  # a tuple is an array, as a decoded array key is
+            resolved_elem = self._resolve_elem_type(value, elem_type, type(value).__name__)
             elem_type_id = self._define(resolved_elem)
             if array_length is not None:
                 if len(value) != array_length:
@@ -530,7 +533,7 @@ class Encoder:
             GobEncodeError: for unsupported, unrecognised, or mismatched types.
         """
         if isinstance(field_desc, Schema):
-            if not isinstance(value, (dict, GobStruct)) and not (
+            if not isinstance(value, (dict, GobStructBase)) and not (
                 dataclasses.is_dataclass(value) and not isinstance(value, type)
             ):
                 raise GobEncodeError(
@@ -548,9 +551,9 @@ class Encoder:
                 result += self._encode_field_value(item, field_desc.elem_type)
             return result
         if isinstance(field_desc, ArrayOf):
-            if not isinstance(value, list):
+            if not isinstance(value, (list, tuple)):
                 raise GobEncodeError(
-                    f"array field requires a list, got {type(value).__name__!r}"
+                    f"array field requires a list or tuple, got {type(value).__name__!r}"
                 )
             if len(value) != field_desc.length:
                 raise GobEncodeError(
@@ -687,7 +690,7 @@ class Encoder:
         """
         if value is None:
             return encode_uint(0)  # nil interface: an empty type name
-        if isinstance(value, GobStruct):
+        if isinstance(value, GobStructBase):
             short_name = value.gob_type
             schema = value.gob_schema
         elif dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -782,10 +785,17 @@ class Encoder:
         Raises:
             GobEncodeError: if no mapping exists for the value's type.
         """
-        if isinstance(value, GobStruct):
+        if isinstance(value, GobStructBase):
             return value.gob_schema
         if isinstance(value, GobEncoded):
             return Marshaler(value.type_name, value.kind)
+        if isinstance(value, tuple):
+            if not value:
+                raise GobEncodeError(
+                    "cannot infer the element type of an empty tuple; pass key_type= "
+                    "or elem_type= explicitly"
+                )
+            return ArrayOf(self._infer_field_desc(value[0]), len(value))
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             cls_schema = getattr(type(value), "__gob_schema__", None)
             if cls_schema is not None:
@@ -793,7 +803,7 @@ class Encoder:
         return self._infer_type_id(value)
 
     def _resolve_elem_type(
-        self, value: list, elem_type: int | Schema | None, label: str
+        self, value: list | tuple, elem_type: int | Schema | None, label: str
     ) -> int | Schema:
         """Return the element field descriptor for *value*, inferring from the first element if needed.
 

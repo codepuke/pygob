@@ -117,6 +117,15 @@ type Event struct {
 	ID uuid.UUID
 }
 
+// --- Composite map keys ---
+
+// Span is first reached as a map key, so Go sends its type with an empty
+// name; it holds a struct and an array, which decode hashable inside a key.
+type Span struct {
+	From  Point
+	Steps [2]int
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -131,6 +140,7 @@ func main() {
 	gob.Register(Bag{})
 	gob.Register([]interface{}{})
 	gob.Register(map[string]interface{}{})
+	gob.Register(Span{})
 
 	dir := filepath.Join("tests", "testdata")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -464,7 +474,40 @@ func main() {
 		Event{At: time.Date(2000, 1, 1, 0, 0, 0, 0, time.FixedZone("", 25*3600))},
 	)
 
+	// --- Composite map keys ---
+	// A Python dict key must be hashable: struct keys decode to
+	// FrozenGobStruct, arrays to tuples, marshalers to GobEncoded.
+	genMapKeys(dir, "map_struct_key", map[Point]int{{X: 1, Y: 2}: 3, {X: 3, Y: 4}: 7})
+	genMapKeys(dir, "map_unnamed_struct_key", map[Span]string{
+		{From: Point{X: 1, Y: 2}, Steps: [2]int{3, 4}}: "a",
+		{From: Point{X: 5, Y: 6}}:                      "b",
+	})
+	genMapKeys(dir, "map_array_key", map[[2]int]string{{1, 2}: "a", {3, 4}: "b"})
+	genMapKeys(dir, "map_uuid_key", map[uuid.UUID]int{
+		testUUID: 1, uuid.MustParse("f47ac10b-58cc-4372-a567-0e02b2c3d479"): 2,
+	})
+	genMapKeys(dir, "map_time_key", map[time.Time]int{
+		time.Date(2009, 11, 10, 23, 0, 0, 0, time.UTC):         1,
+		time.Date(2009, 11, 11, 23, 0, 0, 123456000, time.UTC): 2,
+	})
+	// One entry: an interface key's first entry carries its type's definition.
+	genMapKeys(dir, "map_interface_key", map[interface{}]int{
+		Span{From: Point{X: 1, Y: 2}, Steps: [2]int{3, 4}}: 5,
+	})
+
 	fmt.Println("Done generating test data.")
+}
+
+// genMapKeys writes a fixture holding the map m alone, its entries sorted.
+// Its sidecar holds what encoding/gob decodes from it, rendered by tree
+// (map keys by fmt.Sprint), which go_verify renders the same way.
+func genMapKeys(dir, name string, m interface{}) {
+	data := sortedMapStream(m)
+	p := reflect.New(reflect.TypeOf(m))
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(p.Interface()); err != nil {
+		log.Fatalf("%s: %v", name, err)
+	}
+	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_map_keys.py", "value": tree(p.Elem())})
 }
 
 // genEvents writes a stream of Event values. Its sidecar holds what

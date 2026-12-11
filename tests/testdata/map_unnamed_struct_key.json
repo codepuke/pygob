@@ -1,0 +1,8 @@
+{
+  "checked_by": "tests/test_map_keys.py",
+  "type": "custom",
+  "value": {
+    "{{1 2} [3 4]}": "a",
+    "{{5 6} [0 0]}": "b"
+  }
+}

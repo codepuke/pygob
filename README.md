@@ -180,6 +180,8 @@ encode([], elem_type=GOB_INT)                  # []int{}
 encode({}, key_type=GOB_STRING, elem_type=GOB_INT)   # map[string]int{}
 ```
 
+A map key decodes in hashable form, since a `dict` key must be hashable: a struct key (Go `map[Point]int`) as a `FrozenGobStruct`, which reads like a `GobStruct` and equals one but cannot change, and an array key (`map[[2]int]string`) as a `tuple`. The encoder accepts both, so a decoded map re-encodes as it is. Go sends a struct type first reached as a map key with an empty name, so build a lookup key from the decoded key's `gob_type`, or take one from iterating over the map.
+
 ### Collection descriptors in Schema
 
 When a struct has collection fields, use `SliceOf`, `MapOf`, and `ArrayOf` in the schema:
@@ -543,9 +545,9 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `string` | `str` | `str` |
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
-| `[N]T` | `list` | `list` (with `array_length`) |
+| `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
-| `struct` | `GobStruct` | `dict+Schema`, `GobStruct`, or `@gobstruct` dataclass |
+| `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value | registered concrete type (see [Interface values](#interface-values)) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |

@@ -1,0 +1,8 @@
+{
+  "checked_by": "tests/test_map_keys.py",
+  "type": "custom",
+  "value": {
+    "2009-11-10 23:00:00 +0000 UTC": 1,
+    "2009-11-11 23:00:00.123456 +0000 UTC": 2
+  }
+}

@@ -104,9 +104,9 @@ fieldType is: {Name string, Id int}
 | string | `str` | |
 | []byte | `bytes` | |
 | slice | `list` | |
-| array | `list` | Array length not preserved on the value |
+| array | `list` | Array length not preserved on the value; a `tuple` as a map key |
 | map | `dict` | |
-| struct | `GobStruct` | Dict-like with `.gob_type` name and attribute access |
+| struct | `GobStruct` | Dict-like with `.gob_type` name and attribute access; a hashable `FrozenGobStruct` as a map key (both share the read-only base `GobStructBase`) |
 | interface | decoded inner value with `.gob_type` on structs | |
 | GobEncoder/BinaryMarshaler/TextMarshaler | `GobEncoded(type_name, data, kind)` | kind is "gob", "binary" or "text"; immutable, hashable; or a codec's value |
 
@@ -123,7 +123,8 @@ fieldType is: {Name string, Id int}
 | `bytes` | []byte | |
 | `list` | slice | Element type inferred or from schema |
 | `dict` | map | Key/elem types inferred or from schema |
-| `GobStruct` | struct | Schema carried internally |
+| `tuple` | array | Length from the tuple; what an array map key decodes to |
+| `GobStruct` / `FrozenGobStruct` | struct | Schema carried internally |
 | plain dict + Schema | struct | Schema provides type name and field types |
 | `@gobstruct` dataclass | struct | Schema derived from type annotations |
 

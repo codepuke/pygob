@@ -907,8 +907,14 @@ def test_value_of_undefined_type(type_id: int):
         pytest.param(
             _INTS + _define(_S + 1, _wire_map(_S + 1, _S, INT))
             + _value(_S + 1, b"\x00\x01" + encode_uint(1) + b"\x02" + b"\x04"),
-            "not hashable",
+            "map key holds a slice",
             id="unhashable-map-key",
+        ),
+        pytest.param(
+            _STR_INT_MAP + _define(_S + 1, _wire_map(_S + 1, _S, INT))
+            + _value(_S + 1, b"\x00\x01" + encode_uint(1) + encode_uint(1) + b"a" + b"\x02" + b"\x0e"),
+            "map key holds a map",
+            id="map-keyed-map",
         ),
         pytest.param(
             _define(_S, _wire_struct("Box", _S, [("V", INTERFACE)]))

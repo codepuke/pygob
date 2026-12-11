@@ -304,24 +304,42 @@ class Schema:
         return _desc_eq(self, other, set())
 
 
-class GobStruct:
-    """A decoded gob struct. Acts like a dict with attribute access.
+class GobStructBase:
+    """The read-only interface shared by :class:`GobStruct` and :class:`FrozenGobStruct`.
 
-    Carries its Go type name and full field schema for re-encoding.
+    A decoded gob struct acts like a dict with attribute access, and carries
+    its Go type name and full field schema for re-encoding.  Two structs are
+    equal when their type names and fields are, whichever of the two classes
+    each is, as a ``set`` and a ``frozenset`` are; a struct is also equal to a
+    plain ``dict`` of its fields.  The encoder accepts either class.
     """
+
+    gob_type: str
+    gob_schema: Schema
+    _fields: dict[str, Any]
 
     def __init__(self, gob_type: str, gob_schema: Schema, **fields: Any) -> None:
         object.__setattr__(self, "gob_type", gob_type)
         object.__setattr__(self, "gob_schema", gob_schema)
         object.__setattr__(self, "_fields", dict(fields))
 
+    @classmethod
+    def _of(cls, gob_type: str, gob_schema: Schema, fields: dict[str, Any]) -> Any:
+        """Return a struct that owns *fields*, without copying it.
+
+        The decoder uses this: field names come from the stream, so they need
+        not be valid keyword arguments.
+        """
+        self = cls.__new__(cls)
+        object.__setattr__(self, "gob_type", gob_type)
+        object.__setattr__(self, "gob_schema", gob_schema)
+        object.__setattr__(self, "_fields", fields)
+        return self
+
     # -- Mapping interface --------------------------------------------------
 
     def __getitem__(self, key: str) -> Any:
         return self._fields[key]
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        self._fields[key] = value
 
     def __iter__(self):
         return iter(self._fields)
@@ -341,13 +359,46 @@ class GobStruct:
     def __contains__(self, key: object) -> bool:
         return key in self._fields
 
+    # dict() works via keys() + __getitem__, but also expose get() for convenience
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._fields.get(key, default)
+
     # -- Attribute access --------------------------------------------------
 
     def __getattr__(self, name: str) -> Any:
-        try:
-            return self._fields[name]
-        except KeyError:
-            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        # Read _fields from __dict__, so a half-built instance (during copy
+        # or unpickling) raises AttributeError instead of recursing.
+        fields = self.__dict__.get("_fields")
+        if fields is not None and name in fields:
+            return fields[name]
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    # -- Equality and repr -------------------------------------------------
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, GobStructBase):
+            return self.gob_type == other.gob_type and self._fields == other._fields
+        if isinstance(other, dict):
+            return self._fields == other
+        return NotImplemented
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        field_str = ", ".join(f"{k}={v!r}" for k, v in self._fields.items())
+        return f"{type(self).__name__}({self.gob_type!r}, {field_str})"
+
+
+class GobStruct(GobStructBase):
+    """A decoded gob struct. Acts like a dict with attribute access.
+
+    Carries its Go type name and full field schema for re-encoding.  Its
+    fields can be changed, by item or by attribute, so it is not hashable;
+    :class:`FrozenGobStruct` is the hashable form a struct map key decodes to.
+    """
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._fields[key] = value
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("gob_type", "gob_schema", "_fields"):
@@ -355,22 +406,33 @@ class GobStruct:
         else:
             self._fields[name] = value
 
-    # -- Equality and repr -------------------------------------------------
 
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, GobStruct):
-            return self.gob_type == other.gob_type and self._fields == other._fields
-        if isinstance(other, dict):
-            return self._fields == other
-        return NotImplemented
+class FrozenGobStruct(GobStructBase):
+    """An immutable, hashable gob struct: what a struct map key decodes to.
 
-    def __repr__(self) -> str:
-        field_str = ", ".join(f"{k}={v!r}" for k, v in self._fields.items())
-        return f"GobStruct({self.gob_type!r}, {field_str})"
+    Go allows ``map[Point]int``; a Python ``dict`` key must be hashable, so a
+    struct key decodes to a ``FrozenGobStruct`` (and an array key to a
+    ``tuple``, recursively).  It reads like a :class:`GobStruct` and equals one
+    with the same type name and fields, but cannot be changed.  Its hash
+    ignores field order.
 
-    # dict() works via __iter__ + __getitem__, but also expose get() for convenience
-    def get(self, key: str, default: Any = None) -> Any:
-        return self._fields.get(key, default)
+    Go sends a struct type it first reached as a map key or element with an
+    empty name, so a decoded key's ``gob_type`` may be ``""``.  To look an
+    entry up, build the key with the decoded key's ``gob_type``, or use a key
+    taken from iterating over the map.
+    """
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        raise TypeError("FrozenGobStruct does not support item assignment")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("FrozenGobStruct is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("FrozenGobStruct is immutable")
+
+    def __hash__(self) -> int:
+        return hash((self.gob_type, frozenset(self._fields.items())))
 
 
 #: The three marshaler interfaces gob knows, by the names pygob uses for them.
