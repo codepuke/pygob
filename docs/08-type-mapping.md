@@ -34,7 +34,9 @@ title: Type Mapping & Limitations
   value)`, or, for a struct, call `encoder.register(go_name, schema)` or use a
   `@gobstruct` class, which registers itself. The Go reader must have
   registered every composite type it receives this way except slices of basic
-  types, which Go registers itself.
+  types, which Go registers itself. A value decoded from an interface is the
+  plain value, without its Go name, so it needs the name again to be
+  re-encoded into an interface.
 - **No pointer types.** Go pointers are transparent in gob (`*Point` encodes
   identically to `Point`), so pygob does not model them.
 - **A collection that contains itself cannot be re-encoded.** Go's

@@ -575,7 +575,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 
 ## Limitations
 
-- **`interface{}` encoding needs the Go type's name.** For Go→Python decoding, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`, or, for a struct, call `encoder.register(go_name, schema)` (`@gobstruct`-decorated classes are auto-registered). The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself.
+- **`interface{}` encoding needs the Go type's name, and decoding drops it.** For Go→Python decoding, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`, or, for a struct, call `encoder.register(go_name, schema)` (`@gobstruct`-decorated classes are auto-registered). The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself. A value decoded from an interface is the plain value, without its Go name, so it needs the name again to be re-encoded into an interface.
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).

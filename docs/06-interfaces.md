@@ -29,6 +29,10 @@ with open("container.gob", "rb") as f:
 print(result.Value.X)   # 10 — concrete type decoded automatically
 ```
 
+The decoded value does not keep the Go name its type had in the stream: an
+`int` from an interface is a plain `int`. To encode it into an interface
+again, give the name back, as the next sections show.
+
 ## Python → Go: name the concrete type
 
 Encoding is the direction that needs help, because pygob has to write a Go type

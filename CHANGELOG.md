@@ -33,9 +33,11 @@ pygob is not published on PyPI. Install it from GitHub:
 
 ### Notable behaviour
 
-- Decoded values re-encode as they came. A `GobStruct`'s schema describes
+- Decoded structs re-encode as they came. A `GobStruct`'s schema describes
   marshaler fields as `Marshaler(name, kind)`, and a `GobEncoded` is written
-  back verbatim, with its kind, without consulting any codec.
+  back verbatim, with its kind, without consulting any codec. A value decoded
+  from an interface does not keep its Go type name, so re-encoding it into an
+  interface needs the name again: a `GobInterface`, or a registered struct.
 - Recursive types encode: linked lists, trees and mutually recursive structs.
   As in Go, a struct's type ID is assigned before its fields' types are sent.
 - Map keys decode in hashable form: a struct key as a `FrozenGobStruct`
