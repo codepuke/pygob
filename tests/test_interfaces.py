@@ -192,3 +192,40 @@ class TestGobInterface:
         value = GobInterface("string", GOB_STRING, "a")
         assert repr(value) == "GobInterface('string', 6, 'a')"
         assert pickle.loads(pickle.dumps(value)) == value
+
+
+# ---------------------------------------------------------------------------
+# A nil interface as a map key
+# ---------------------------------------------------------------------------
+
+
+def test_nil_interface_key_from_go():
+    """Go's map[any]int{nil: 1, "a": 2}: the nil key decodes as None."""
+    from tests.conftest import load_testdata
+
+    data, spec = load_testdata("map_nil_interface_key")
+    assert pygob.decode(data) == {None: 1, "a": 2}
+    assert spec["value"] == {"<nil> <nil>": 1, 'string "a"': 2}
+
+
+@pytest.mark.parametrize("value,key_type", [
+    ({None: 1, GobInterface("string", GOB_STRING, "a"): 2}, GOB_INTERFACE),
+    ({GobInterface("string", GOB_STRING, "a"): 2, None: 1}, None),  # key type inferred
+])
+def test_nil_interface_key_to_go(go_verify, value: dict, key_type):
+    """None as a key of a map[any]int is Go's nil interface. Go reads both keys
+    with the types they had in Go's own fixture."""
+    from tests.conftest import load_testdata
+
+    data = pygob.encode(value, key_type=key_type)
+    assert pygob.decode(data) == {None: 1, "a": 2}
+
+    result = go_verify("map_any_int", data)
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == load_testdata("map_nil_interface_key")[1]["value"]
+
+
+def test_nil_key_needs_key_type():
+    """With None first, the key type cannot be inferred, and the error says so."""
+    with pytest.raises(GobEncodeError, match="key_type="):
+        pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2})

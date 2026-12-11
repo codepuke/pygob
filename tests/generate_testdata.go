@@ -503,6 +503,13 @@ func main() {
 		Span{From: Point{X: 1, Y: 2}, Steps: [2]int{3, 4}}: 5,
 	})
 
+	// --- A nil interface as a map key ---
+	// pygob decodes the nil key as None; the sidecar shows each key's type.
+	nilKey := map[interface{}]int{nil: 1, "a": 2}
+	genMap(dir, "map_nil_interface_key", nilKey, M{
+		"type": "custom", "checked_by": "tests/test_interfaces.py", "value": typedKeys(nilKey),
+	})
+
 	fmt.Println("Done generating test data.")
 }
 
@@ -512,6 +519,16 @@ func quotedKeys(m map[string]int) map[string]int {
 	out := make(map[string]int, len(m))
 	for k, v := range m {
 		out[fmt.Sprintf("%q", k)] = v
+	}
+	return out
+}
+
+// typedKeys returns m with each key rendered as "%T %#v", so a nil key and
+// the type of every other key show; go_verify renders map_any_int the same.
+func typedKeys(m map[interface{}]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[fmt.Sprintf("%T %#v", k, k)] = v
 	}
 	return out
 }

@@ -521,6 +521,20 @@ func run(testName string, data []byte) {
 		}
 		writeOK(out)
 
+	// A map[interface{}]int with each key rendered as "%T %#v", so a nil key
+	// and each key's type show (as in generate_testdata.go).
+	case "map_any_int":
+		v, err := decode[map[interface{}]int](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := make(map[string]int, len(v))
+		for k, n := range v {
+			out[fmt.Sprintf("%T %#v", k, k)] = n
+		}
+		writeOK(out)
+
 	// --- Composite map keys, rendered by tree (keys by fmt.Sprint) ---
 	case "map_struct_key":
 		decodeOne[map[Point]int](data)

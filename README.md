@@ -319,6 +319,8 @@ enc.encode(GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1}))
 
 Go registers the basic types and slices of them itself, but not maps or other composites, so the Go reader must register those: `gob.Register(map[string]int{})`.
 
+A nil interface decodes as `None`, and `None` encodes as one, in a field, an element or a map key: Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`, and encodes back from `{None: 1, GobInterface("string", GOB_STRING, "a"): 2}` with `key_type=GOB_INTERFACE`.
+
 ## GobEncoder / BinaryMarshaler types
 
 Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, raw_bytes, kind)`, where `kind` is `"gob"`, `"binary"` or `"text"`. The encoder writes a `GobEncoded` back verbatim, with its kind, so such values round-trip exactly. pygob ships built-in codecs for the most common types.

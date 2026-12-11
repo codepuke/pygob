@@ -98,6 +98,22 @@ gob.Register(map[string]int{})
 A value in an interface that is neither a `GobInterface` nor a struct raises
 `GobEncodeError`.
 
+## Nil interfaces
+
+A nil interface decodes as `None`, and `None` encodes as a nil interface,
+wherever an interface appears: a struct field, a slice element, or a map key.
+Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`. To encode
+such a map, wrap the keys that are not nil, and pass `key_type=GOB_INTERFACE`,
+since `None` alone does not say what the key type is:
+
+```python
+import pygob
+from pygob import GobInterface, GOB_INTERFACE, GOB_STRING
+
+data = pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2}, key_type=GOB_INTERFACE)
+print(pygob.decode(data))   # {None: 1, 'a': 2}
+```
+
 ## Top-level interface values
 
 Go's `enc.Encode(&x)`, with `x` of type `any`, writes a top-level interface
