@@ -1,5 +1,6 @@
 // Package main generates gob test fixtures for the pygob test suite.
-// Run from the project root with: go run tests/generate_testdata.go
+// Run from the project root with: go -C tests run generate_testdata.go
+// (tests/ holds the Go module, so the fixtures land in tests/testdata).
 package main
 
 import (
@@ -142,7 +143,7 @@ func main() {
 	gob.Register(map[string]interface{}{})
 	gob.Register(Span{})
 
-	dir := filepath.Join("tests", "testdata")
+	dir := "testdata"
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Fatalf("mkdir %s: %v", dir, err)
 	}

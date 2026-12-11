@@ -2,8 +2,8 @@
 // It reads gob bytes from stdin, decodes into the named test case's type, and
 // writes a JSON result to stdout.
 //
-// Usage: go run ./tests/go_verify <test_name>
-// Example: cat tests/testdata/struct_simple.gob | go run ./tests/go_verify struct_simple
+// Usage: go -C tests run ./go_verify <test_name>
+// Example: go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob
 package main
 
 import (

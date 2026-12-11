@@ -24,15 +24,19 @@ Any byte stream produced by Go's `encoding/gob` decodes correctly in Python. Any
 
 ## Installation
 
+pygob is not published on PyPI, so don't `pip install pygob`: whatever that name installs is not this project. Install it from GitHub, pinned to a release tag:
+
 ```bash
-pip install pygob
+pip install git+https://github.com/codepuke/pygob@v0.1.0
 ```
 
 Or with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv add pygob
+uv add git+https://github.com/codepuke/pygob --tag v0.1.0
 ```
+
+Each GitHub release also has a wheel and an sdist attached, which pip and uv install from their URLs or from a downloaded file.
 
 ## Quick start
 
@@ -619,11 +623,14 @@ pygob/
 ├── __init__.py      # Public API
 ├── codec.py         # Unsigned/signed int, float, string, bytes encode/decode
 ├── wire.py          # Bootstrap type IDs, wireType struct definitions and decoding
-├── types.py         # GobStruct, Schema, @gobstruct, UInt, SemanticType, SliceOf, MapOf, ArrayOf
+├── types.py         # GobStruct, FrozenGobStruct, Schema, @gobstruct, UInt, SemanticType,
+│                    # SliceOf, MapOf, ArrayOf, Marshaler, GobEncoded, GobInterface
+├── codecs.py        # Built-in codecs (time.Time, uuid.UUID) and Unrepresentable
 ├── decoder.py       # Decoder: stream framing, type registry, value decoding
 └── encoder.py       # Encoder: stream framing, type emission, value encoding
 
 tests/
+├── go.mod                 # Go module github.com/codepuke/pygob/tests (run Go commands here)
 ├── generate_testdata.go   # Go program: generates .gob + .json testdata pairs
 ├── go_verify/
 │   └── main.go            # Go program: reads gob from stdin, returns JSON result
@@ -648,15 +655,15 @@ uv run pytest tests/test_go_verify.py   # Go cross-validation (requires go on PA
 ### Regenerating test fixtures
 
 ```bash
-go run tests/generate_testdata.go
+go -C tests run generate_testdata.go
 ```
 
-This writes `.gob` and `.json` sidecar files to `tests/testdata/`. Commit both — the `.gob` files are the ground truth for decoder tests, and the `.json` files describe expected decoded values.
+The Go code lives in its own module under `tests/` (`tests/go.mod`), so run Go commands there. This writes `.gob` and `.json` sidecar files to `tests/testdata/`. The output is deterministic, so regenerating changes nothing unless the generator changed. Commit both — the `.gob` files are the ground truth for decoder tests, and the `.json` files describe expected decoded values.
 
 To manually test the Go verifier:
 
 ```bash
-cat tests/testdata/struct_simple.gob | go run ./tests/go_verify struct_simple
+go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob
 # {"ok":true,"value":{"X":22,"Y":33}}
 ```
 
@@ -666,7 +673,7 @@ cat tests/testdata/struct_simple.gob | go run ./tests/go_verify struct_simple
 
 2. **Python → Python (round-trip tests):** `tests/test_encoder.py` encodes a Python value, decodes it back, and asserts values match. Catches asymmetric encoder/decoder bugs — but not symmetric ones.
 
-3. **Python → Go (cross-validation tests):** `tests/test_go_verify.py` encodes a Python value and pipes the bytes to `go run ./tests/go_verify`. This is the authoritative proof that Python produces Go-compatible output. Tests are skipped (not failed) when Go is not on `PATH`, so they never break CI in Go-free environments.
+3. **Python → Go (cross-validation tests):** `tests/test_go_verify.py` encodes a Python value and pipes the bytes to `go run ./go_verify` in `tests/`. This is the authoritative proof that Python produces Go-compatible output. Tests are skipped (not failed) when Go is not on `PATH`, so they never break CI in Go-free environments.
 
 ### Why byte-level comparison is limited to scalars and struct_simple
 

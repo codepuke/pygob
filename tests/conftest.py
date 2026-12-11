@@ -10,7 +10,7 @@ import pytest
 from pygob.types import GobStructBase
 
 TESTDATA_DIR = Path(__file__).parent / "testdata"
-GO_VERIFY_DIR = Path(__file__).parent.parent  # repo root (go.mod lives here)
+GO_VERIFY_DIR = Path(__file__).parent  # tests/, which holds the Go module
 
 
 def load_testdata(name: str) -> tuple[bytes, dict]:
@@ -71,7 +71,7 @@ def go_verify():
             pytest.skip("go not available on PATH")
 
         result = subprocess.run(
-            ["go", "run", "./tests/go_verify", test_name],
+            ["go", "run", "./go_verify", test_name],
             input=gob_bytes,
             capture_output=True,
             cwd=GO_VERIFY_DIR,

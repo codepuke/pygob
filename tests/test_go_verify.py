@@ -1,7 +1,7 @@
 """Cross-validation tests: Python Encoder output verified by Go's gob decoder.
 
 Each test encodes a value using pygob's Encoder, pipes the bytes to
-``go run ./tests/go_verify <test_name>``, and asserts that Go can successfully
+``go run ./go_verify <test_name>`` (in ``tests/``, which holds the Go module), and asserts that Go can successfully
 decode the result and the values match.
 
 Tests are skipped (not failed) when Go is not available on PATH.
