@@ -34,6 +34,12 @@ title: Type Mapping & Limitations
   itself.
 - **No pointer types.** Go pointers are transparent in gob (`*Point` encodes
   identically to `Point`), so pygob does not model them.
+- **A collection that contains itself cannot be re-encoded.** Go's
+  `type S []S` decodes, but with no struct in the loop its schema refers to the
+  recursion by the type ID of the stream it came from, which another stream
+  cannot use, so encoding it raises `GobEncodeError`. Recursion through a struct
+  (`type Node struct { Next *Node }`, `type Tree struct { Kids []Tree }`)
+  round-trips.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` rejects
   these itself; pygob follows suit.
 - **Array length is not preserved on decoded values.** Go `[3]int` decodes to a

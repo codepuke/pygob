@@ -90,6 +90,32 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// --- Recursive types ---
+
+// Node is a linked list through a pointer (as in generate_testdata.go).
+type Node struct {
+	V    int
+	Next *Node
+}
+
+// Tree recurses through a slice of itself (as in generate_testdata.go).
+type Tree struct {
+	Name string
+	Kids []Tree
+}
+
+// Ping and Pong refer to each other.
+type Ping struct {
+	N    int
+	Pong *Pong
+}
+
+// Pong is Ping's other half.
+type Pong struct {
+	N    int
+	Ping *Ping
+}
+
 // tree renders a decoded value as JSON-ready data: a struct becomes an object
 // of its fields plus "$type", its type name; an interface or pointer becomes
 // what it holds (null if nil); map keys become strings. It matches tree in
@@ -147,6 +173,26 @@ func writeErr(msg string) {
 func decode[T any](data []byte) (T, error) {
 	var v T
 	return v, gob.NewDecoder(bytes.NewReader(data)).Decode(&v)
+}
+
+// decodeStream decodes every value in data as a T, up to a clean io.EOF, and
+// writes them rendered by tree.
+func decodeStream[T any](data []byte) {
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	values := []interface{}{}
+	for {
+		var v T
+		err := dec.Decode(&v)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeErr(fmt.Sprintf("decode value %d: %v", len(values), err))
+			return
+		}
+		values = append(values, tree(reflect.ValueOf(v)))
+	}
+	writeOK(values)
 }
 
 func run(testName string, data []byte) {
@@ -357,21 +403,17 @@ func run(testName string, data []byte) {
 	// --- Nested interface values ---
 	// Every Outer value in the stream, rendered by tree, up to a clean io.EOF.
 	case "outer_stream":
-		dec := gob.NewDecoder(bytes.NewReader(data))
-		values := []interface{}{}
-		for {
-			var v Outer
-			err := dec.Decode(&v)
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				writeErr(fmt.Sprintf("decode value %d: %v", len(values), err))
-				return
-			}
-			values = append(values, tree(reflect.ValueOf(v)))
-		}
-		writeOK(values)
+		decodeStream[Outer](data)
+
+	// --- Recursive types: every value in the stream, rendered by tree ---
+	case "node_stream":
+		decodeStream[Node](data)
+
+	case "tree_stream":
+		decodeStream[Tree](data)
+
+	case "ping_stream":
+		decodeStream[Ping](data)
 
 	// --- BinaryMarshaler: time.Time ---
 	case "scalar_time":

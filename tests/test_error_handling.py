@@ -414,16 +414,6 @@ def test_encode_interface_field_unregistered_type_raises():
         enc._encode_struct_payload({"Item": unregistered}, inner_schema)
 
 
-def test_encode_nested_schema_unregistered_raises():
-    """Trying to resolve a field type ID for a Schema not yet emitted raises GobEncodeError."""
-    buf = io.BytesIO()
-    enc = Encoder(buf)
-    inner = Schema("Inner", V=INT)
-    # Do NOT call _emit_type_definition(inner) — it should raise
-    with pytest.raises(GobEncodeError, match="nested schema"):
-        enc._resolve_field_type_id(inner)
-
-
 # ---------------------------------------------------------------------------
 # Validate that valid types still work (non-regression)
 # ---------------------------------------------------------------------------

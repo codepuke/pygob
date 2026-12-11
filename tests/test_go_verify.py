@@ -451,3 +451,91 @@ def test_go_verify_interface_nested(go_verify, shape: str):
     result = go_verify("outer_stream", data)
     assert result["ok"] is True, result.get("error")
     assert result["value"] == expected
+
+
+# ---------------------------------------------------------------------------
+# Recursive types
+# ---------------------------------------------------------------------------
+
+
+def _node_schema() -> Schema:
+    """Go: type Node struct { V int; Next *Node }."""
+    node = Schema("Node", V=INT)
+    node.fields["Next"] = node
+    return node
+
+
+def _tree_schema() -> Schema:
+    """Go: type Tree struct { Name string; Kids []Tree }."""
+    tree_schema = Schema("Tree", Name=STRING)
+    tree_schema.fields["Kids"] = SliceOf(tree_schema)
+    return tree_schema
+
+
+def _ping_pong_schemas() -> tuple[Schema, Schema]:
+    """Go: type Ping struct { N int; Pong *Pong }; type Pong struct { N int; Ping *Ping }."""
+    ping = Schema("Ping", N=INT)
+    pong = Schema("Pong", N=INT, Ping=ping)
+    ping.fields["Pong"] = pong
+    return ping, pong
+
+
+def _recursive_values() -> dict[str, list]:
+    node = _node_schema()
+    tree_schema = _tree_schema()
+    ping, pong = _ping_pong_schemas()
+
+    def n(v, nxt=None):
+        return GobStruct("Node", node, V=v, Next=nxt)
+
+    def t(name, *kids):
+        return GobStruct("Tree", tree_schema, Name=name, Kids=list(kids))
+
+    return {
+        "node_stream": [n(1, n(2, n(3))), n(4)],
+        "tree_stream": [t("root", t("a"), t("b", t("c"))), t("leaf")],
+        "ping_stream": [
+            GobStruct("Ping", ping, N=1, Pong=GobStruct(
+                "Pong", pong, N=2, Ping=GobStruct("Ping", ping, N=3, Pong=None))),
+            GobStruct("Ping", ping, N=4, Pong=None),
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", ["node_stream", "tree_stream", "ping_stream"])
+def test_go_verify_recursive_types(go_verify, case: str):
+    """A linked list, a tree through a slice of itself, and two mutually
+    recursive types encode, and Go decodes every value, including a second
+    one that reuses the definitions."""
+    from pygob.decoder import Decoder
+    from tests.conftest import tree
+
+    values = _recursive_values()[case]
+    buf = io.BytesIO()
+    enc = Encoder(buf)
+    for value in values:
+        enc.encode(value)
+    expected = [tree(v) for v in values]
+
+    dec = Decoder(io.BytesIO(buf.getvalue()))
+    assert [tree(dec.decode()) for _ in values] == expected
+
+    result = go_verify(case, buf.getvalue())
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == expected
+
+
+@pytest.mark.parametrize("index,case", [(0, "node_stream"), (1, "tree_stream")])
+def test_go_verify_reencode_decoded_recursive_types(go_verify, index: int, case: str):
+    """A linked list and a tree decoded from Go re-encode, and Go reads back
+    what it wrote."""
+    from pygob.decoder import Decoder
+    from tests.conftest import load_testdata
+
+    data, spec = load_testdata("recursive_types")
+    dec = Decoder(io.BytesIO(data))
+    decoded = [dec.decode() for _ in spec["values"]]
+
+    result = go_verify(case, _encode(decoded[index]))
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == [spec["values"][index]]

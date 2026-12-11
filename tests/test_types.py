@@ -88,6 +88,48 @@ class TestSchema:
         s = Schema("Empty")
         assert s.fields == {}
 
+    @staticmethod
+    def _node(next_type=None) -> Schema:
+        """Go: type Node struct { V int; Next *Node }, or *next_type if given."""
+        node = Schema("Node", V=GOB_INT)
+        node.fields["Next"] = node if next_type is None else next_type
+        return node
+
+    def test_equality_self_referential(self):
+        """Two distinct self-referential schemas compare without recursing forever."""
+        assert self._node() == self._node()
+        assert self._node() != Schema("Node", V=GOB_INT, Next=GOB_INT)
+
+    def test_equality_self_referential_through_collection(self):
+        def tree(elem=GOB_STRING) -> Schema:
+            t = Schema("Tree", Name=elem)
+            t.fields["Kids"] = SliceOf(t)
+            return t
+
+        assert tree() == tree()
+        assert tree() != tree(GOB_INT)
+        assert SliceOf(tree()) == SliceOf(tree())
+        assert MapOf(GOB_STRING, tree()) == MapOf(GOB_STRING, tree())
+
+    def test_equality_mutually_recursive(self):
+        def pair(n_type=GOB_INT) -> Schema:
+            ping = Schema("Ping", N=n_type)
+            pong = Schema("Pong", N=GOB_INT, Ping=ping)
+            ping.fields["Pong"] = pong
+            return ping
+
+        assert pair() == pair()
+        assert pair() != pair(GOB_STRING)
+        # The cycles differ in length: Node -> Node against Node -> Node' -> Node.
+        a = self._node()
+        b = self._node(self._node())
+        b.fields["Next"].fields["Next"] = b
+        assert a == b  # the same infinite type, unrolled differently
+        assert a != self._node(Schema("Node", V=GOB_STRING))
+
+    def test_repr_self_referential(self):
+        assert repr(self._node()) == "Schema('Node', V=2, Next=...)"
+
 
 # ---------------------------------------------------------------------------
 # GobStruct

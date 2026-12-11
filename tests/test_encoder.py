@@ -188,37 +188,37 @@ def test_emit_type_definition_various_field_types():
 # ---------------------------------------------------------------------------
 
 
-def test_emit_type_definition_nested_emits_inner_first():
-    """For a schema with a nested struct field, the inner type def is emitted first."""
+def test_emit_type_definition_nested_emits_outer_first():
+    """For a schema with a nested struct field, the outer type gets its ID and
+    sends its definition first, as Go's encoder does."""
     enc, buf = _make_encoder()
     point_schema = Schema("Point", X=INT, Y=INT)
     line_schema = Schema("Line", Start=point_schema, End=point_schema)
     outer_id = enc._emit_type_definition(line_schema)
 
-    # Point should have been emitted first (lower ID)
     point_id = enc._schema_registry["Point"]
-    assert point_id == FIRST_USER_ID
-    assert outer_id == FIRST_USER_ID + 1
+    assert outer_id == FIRST_USER_ID
+    assert point_id == FIRST_USER_ID + 1
 
     # Parse both type def messages with the Decoder
     dec = Decoder(io.BytesIO(buf.getvalue()))
 
-    # First message: Point type def
+    # First message: Line type def, referring to Point ahead of its definition
     msg_id1, payload1 = dec._read_message()
-    assert msg_id1 < 0
+    assert msg_id1 == -outer_id
     dec._process_type_definition(-msg_id1, payload1)
-    assert dec._type_registry[-msg_id1].struct_t.common.name == "Point"
-
-    # Second message: Line type def (references Point)
-    msg_id2, payload2 = dec._read_message()
-    assert msg_id2 < 0
-    dec._process_type_definition(-msg_id2, payload2)
-    line_wt = dec._type_registry[-msg_id2]
+    line_wt = dec._type_registry[-msg_id1]
     assert line_wt.struct_t.common.name == "Line"
     assert line_wt.struct_t.fields[0].name == "Start"
     assert line_wt.struct_t.fields[0].id == point_id
     assert line_wt.struct_t.fields[1].name == "End"
     assert line_wt.struct_t.fields[1].id == point_id
+
+    # Second message: Point type def
+    msg_id2, payload2 = dec._read_message()
+    assert msg_id2 == -point_id
+    dec._process_type_definition(-msg_id2, payload2)
+    assert dec._type_registry[-msg_id2].struct_t.common.name == "Point"
 
 
 def test_emit_type_definition_nested_same_schema_not_duplicated():
@@ -252,16 +252,32 @@ def test_emit_type_definition_nested_same_schema_not_duplicated():
 
 
 # ---------------------------------------------------------------------------
-# _resolve_field_type_id: error on unregistered nested schema
+# _emit_type_definition: a failed walk sends nothing
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_field_type_id_raises_for_unregistered_nested():
-    """_resolve_field_type_id raises GobEncodeError for an unregistered nested schema."""
-    enc, _ = _make_encoder()
-    unregistered = Schema("Unknown", X=INT)
-    with pytest.raises(GobEncodeError, match="Unknown"):
-        enc._resolve_field_type_id(unregistered)
+def test_emit_type_definition_unsupported_field_type_sends_nothing():
+    """A schema with an unsupported field type raises GobEncodeError, writes no
+    definition, and assigns no IDs, not even to the types reached before it."""
+    enc, buf = _make_encoder()
+    inner = Schema("Inner", X=INT)
+    bad = Schema("Bad", A=inner, B=SliceOf(INT), C=object())
+    with pytest.raises(GobEncodeError, match="unsupported field type"):
+        enc._emit_type_definition(bad)
+    assert buf.getvalue() == b""
+    assert enc._schema_registry == {}
+    assert enc._collection_registry == {}
+    assert enc._emit_type_definition(inner) == FIRST_USER_ID
+
+
+@pytest.mark.parametrize("field_type", [0, 9, 16, 23, 65, True])
+def test_emit_type_definition_rejects_non_bootstrap_int(field_type):
+    """Only the bootstrap IDs 1-8 stand for a field type; any other int (a type
+    ID from some other stream, say) is rejected rather than written."""
+    enc, buf = _make_encoder()
+    with pytest.raises(GobEncodeError, match="unsupported field type"):
+        enc._emit_type_definition(Schema("S", A=field_type))
+    assert buf.getvalue() == b""
 
 
 # ---------------------------------------------------------------------------
@@ -590,9 +606,8 @@ def test_encode_gobstruct_zero_fields_round_trip():
 def test_encode_gobstruct_nested_round_trip():
     """decode(struct_nested.gob) → encode(GobStruct) → decode recovers values.
 
-    Byte-level comparison is not possible here: Python emits nested types first
-    (Point before NestedStruct) while Go emits in a different order, and the
-    type IDs also differ due to Go's global type ID counter.
+    Byte-level comparison is not possible here: the type IDs differ, because
+    Go's type ID counter is global to the process that wrote the file.
     """
     original_bytes = (TESTDATA / "struct_nested.gob").read_bytes()
     decoded = Decoder(io.BytesIO(original_bytes)).decode()
@@ -983,14 +998,13 @@ def test_encode_nested_struct_via_schema_round_trip():
     assert result["Origin"]["Y"] == 2
 
 
-def test_encode_nested_struct_inner_type_emitted_first():
-    """Inner struct type definition is emitted before the outer one."""
+def test_encode_nested_struct_outer_type_gets_lower_id():
+    """The outer struct gets its type ID before the inner one, as in Go."""
     point_schema = Schema("Point", X=INT, Y=INT)
     nested_schema = Schema("NestedStruct", Label=STRING, Origin=point_schema)
     enc, buf = _make_encoder()
     enc._emit_type_definition(nested_schema)
-    # Point (inner) should have the lower type ID
-    assert enc._schema_registry["Point"] < enc._schema_registry["NestedStruct"]
+    assert enc._schema_registry["NestedStruct"] < enc._schema_registry["Point"]
 
 
 def test_encode_nested_struct_matches_go_decoded():
@@ -1721,3 +1735,106 @@ def test_gobstruct_timedelta_annotation():
     result = _roundtrip(obj)
     assert result["Name"] == "task"
     assert result["Timeout"] == 60_000_000_000  # 60s in nanoseconds
+
+
+# ---------------------------------------------------------------------------
+# Recursive types
+# ---------------------------------------------------------------------------
+
+
+def _definitions(data: bytes) -> list[tuple[int, object]]:
+    """Return (type_id, wireType) for each type definition message in *data*."""
+    dec = Decoder(io.BytesIO(data))
+    defs = []
+    while True:
+        msg_id, payload = dec._read_message()
+        if msg_id >= 0:
+            return defs
+        dec._process_type_definition(-msg_id, payload)
+        defs.append((-msg_id, dec._type_registry[-msg_id]))
+
+
+def test_encode_self_referential_schema():
+    """Go: type Node struct { V int; Next *Node }. The schema contains itself;
+    the definition refers to its own ID, and the list round-trips."""
+    node = Schema("Node", V=INT)
+    node.fields["Next"] = node
+    value = GobStruct("Node", node, V=1, Next=GobStruct("Node", node, V=2, Next=None))
+
+    enc, buf = _make_encoder()
+    enc.encode(value)
+    (type_id, wt), = _definitions(buf.getvalue())
+    assert type_id == FIRST_USER_ID
+    assert [(f.name, f.id) for f in wt.struct_t.fields] == [("V", INT), ("Next", type_id)]
+
+    result = Decoder(io.BytesIO(buf.getvalue())).decode()
+    assert result == value
+    assert result.Next.Next is None
+    assert result.gob_schema == node
+
+
+def test_encode_mutually_recursive_schemas():
+    """Ping refers to Pong and Pong to Ping: Ping gets its ID first and its
+    definition goes out first, naming Pong's ID ahead of Pong's definition."""
+    ping = Schema("Ping", N=INT)
+    pong = Schema("Pong", N=INT, Ping=ping)
+    ping.fields["Pong"] = pong
+    value = GobStruct("Ping", ping, N=1, Pong=GobStruct(
+        "Pong", pong, N=2, Ping=GobStruct("Ping", ping, N=3, Pong=None)))
+
+    enc, buf = _make_encoder()
+    enc.encode(value)
+    defs = _definitions(buf.getvalue())
+    assert [(tid, wt.struct_t.common.name) for tid, wt in defs] == [
+        (FIRST_USER_ID, "Ping"), (FIRST_USER_ID + 1, "Pong"),
+    ]
+    assert defs[0][1].struct_t.fields[1].id == FIRST_USER_ID + 1
+    assert defs[1][1].struct_t.fields[1].id == FIRST_USER_ID
+
+    assert Decoder(io.BytesIO(buf.getvalue())).decode() == value
+
+
+def test_encode_recursion_through_slice():
+    """Go: type Tree struct { Name string; Kids []Tree }."""
+    tree = Schema("Tree", Name=STRING)
+    tree.fields["Kids"] = SliceOf(tree)
+    leaf = GobStruct("Tree", tree, Name="leaf", Kids=[])
+    value = GobStruct("Tree", tree, Name="root", Kids=[leaf, leaf])
+
+    enc, buf = _make_encoder()
+    enc.encode(value)
+    enc.encode(leaf)
+    dec = Decoder(io.BytesIO(buf.getvalue()))
+    assert dec.decode() == value
+    assert dec.decode() == leaf
+
+
+def test_reencode_decoded_recursive_types():
+    """A linked list and a tree decoded from Go re-encode to the same values."""
+    from tests.conftest import load_testdata
+
+    data, spec = load_testdata("recursive_types")
+    dec = Decoder(io.BytesIO(data))
+    node, tree = dec.decode(), dec.decode()
+    for value in (node, tree):
+        enc, buf = _make_encoder()
+        enc.encode(value)
+        assert Decoder(io.BytesIO(buf.getvalue())).decode() == value
+
+
+def test_reencode_self_containing_collection_raises():
+    """Go: type S []S; type Rec struct { Nest S }. The decoded schema names the
+    recursion by the stream's own type ID, which means nothing to another
+    stream, so re-encoding fails cleanly instead of writing a bad type ID."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("recursive_types")
+    dec = Decoder(io.BytesIO(data))
+    dec.decode(), dec.decode()
+    rec = dec.decode()
+    assert rec.gob_type == "Rec"
+
+    enc, buf = _make_encoder()
+    with pytest.raises(GobEncodeError, match="unsupported field type"):
+        enc.encode(rec)
+    assert buf.getvalue() == b""

@@ -151,7 +151,7 @@ class SliceOf:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SliceOf):
             return NotImplemented
-        return self.elem_type == other.elem_type
+        return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
         return hash(("SliceOf", _hashable(self.elem_type)))
@@ -182,7 +182,7 @@ class MapOf:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, MapOf):
             return NotImplemented
-        return self.key_type == other.key_type and self.val_type == other.val_type
+        return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
         return hash(("MapOf", _hashable(self.key_type), _hashable(self.val_type)))
@@ -213,10 +213,52 @@ class ArrayOf:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ArrayOf):
             return NotImplemented
-        return self.elem_type == other.elem_type and self.length == other.length
+        return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
         return hash(("ArrayOf", _hashable(self.elem_type), self.length))
+
+
+def _desc_eq(a: Any, b: Any, assumed: set[tuple[int, int]]) -> bool:
+    """Compare two field type descriptors structurally, cycles included.
+
+    A recursive type (``type Node struct { Next *Node }``) has a schema that
+    contains itself.  A pair of schemas already being compared further up is
+    taken to be equal, so the comparison ends; the result is still exact,
+    because every other part of the two graphs must match for it to hold.
+    Field order does not count, as for a ``dict``.
+    """
+    if a is b:
+        return True
+    if isinstance(a, Schema):
+        if not isinstance(b, Schema):
+            return False
+        pair = (id(a), id(b))
+        if pair in assumed:
+            return True
+        assumed.add(pair)
+        return (
+            a.name == b.name
+            and a.fields.keys() == b.fields.keys()
+            and all(_desc_eq(v, b.fields[k], assumed) for k, v in a.fields.items())
+        )
+    if isinstance(a, SliceOf):
+        return isinstance(b, SliceOf) and _desc_eq(a.elem_type, b.elem_type, assumed)
+    if isinstance(a, ArrayOf):
+        return (
+            isinstance(b, ArrayOf)
+            and a.length == b.length
+            and _desc_eq(a.elem_type, b.elem_type, assumed)
+        )
+    if isinstance(a, MapOf):
+        return (
+            isinstance(b, MapOf)
+            and _desc_eq(a.key_type, b.key_type, assumed)
+            and _desc_eq(a.val_type, b.val_type, assumed)
+        )
+    if isinstance(b, (Schema, SliceOf, ArrayOf, MapOf)):
+        return False
+    return bool(a == b)
 
 
 def _hashable(desc: Any) -> Any:
@@ -257,7 +299,7 @@ class Schema:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Schema):
             return NotImplemented
-        return self.name == other.name and self.fields == other.fields
+        return _desc_eq(self, other, set())
 
 
 class GobStruct:

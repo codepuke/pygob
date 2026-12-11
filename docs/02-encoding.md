@@ -88,6 +88,35 @@ buf = io.BytesIO()
 Encoder(buf).encode(decoded)        # no schema argument needed
 ```
 
+## Recursive types
+
+A type that refers to itself, such as a linked list or a tree, needs a schema
+that contains itself. Build the schema first, then add the field that points
+back to it:
+
+```python
+from pygob import GobStruct, Schema, SliceOf, GOB_INT, GOB_STRING, encode, decode
+
+# Go: type Node struct { V int; Next *Node }
+NodeSchema = Schema("Node", V=GOB_INT)
+NodeSchema.fields["Next"] = NodeSchema
+
+# Go: type Tree struct { Name string; Kids []Tree }
+TreeSchema = Schema("Tree", Name=GOB_STRING)
+TreeSchema.fields["Kids"] = SliceOf(TreeSchema)
+
+tail = GobStruct("Node", NodeSchema, V=2, Next=None)
+data = encode(GobStruct("Node", NodeSchema, V=1, Next=tail))
+print(decode(data).Next.V)   # 2
+```
+
+Two types that refer to each other work the same way: create both schemas, then
+fill in the fields that close the loop. Go pointers are transparent on the wire,
+so `Next *Node` is described by `NodeSchema` itself, and a `None` field is a nil
+pointer. As in Go, the encoder gives a struct type its ID before its fields'
+types, so the definition can name its own ID. A linked list or tree decoded from
+Go carries such a schema already, and re-encodes as it is.
+
 ## Zero-valued fields are omitted
 
 Gob transmits struct fields as delta-encoded (field number, value) pairs, and

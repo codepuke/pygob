@@ -32,15 +32,12 @@ class Encoder:
     Usage::
 
         import io
-        from pygob.encoder import Encoder
-        from pygob.types import Schema
-        from pygob.wire import INT
+        from pygob import Encoder, Schema, GOB_INT
 
         buf = io.BytesIO()
         enc = Encoder(buf)
-        PointSchema = Schema("Point", X=INT, Y=INT)
-        type_id = enc._emit_type_definition(PointSchema)
-        enc._emit_value(type_id, payload_bytes)
+        PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
+        enc.encode({"X": 3, "Y": 4}, schema=PointSchema)
 
         # With built-in codecs for common Go types (time.Time, UUID):
         import pygob
@@ -60,6 +57,13 @@ class Encoder:
         # Keys: ("slice", elem_type_id) or ("map", key_type_id, elem_type_id)
         self._collection_registry: dict[tuple, int] = {}
         self._next_id: int = FIRST_USER_ID
+        # While type IDs are being assigned (see _define): the definition
+        # messages to send, and the registry entries to undo on failure.
+        self._pending: list[bytes] | None = None
+        self._undo: list[tuple[dict, Any]] = []
+        # Struct schemas with an empty name, keyed by identity; held here so
+        # their ids stay unique (see _struct_key).
+        self._anonymous: list[Schema] = []
         # Maps schema.name → (go_name, schema) for interface concrete types
         self._interface_registry: dict[str, tuple[str, Schema]] = {}
         # Maps type_name → encode_fn for GobEncoder/BinaryMarshaler/TextMarshaler types
@@ -156,9 +160,7 @@ class Encoder:
         """Ensure a type definition for *schema* is emitted; return its type ID.
 
         Idempotent: calling this multiple times with the same schema emits the
-        type definition only once.  Nested struct schemas are emitted first so
-        that inner type IDs are always defined before the outer type references
-        them.
+        type definition only once.  See :meth:`_define`.
 
         Args:
             schema: A Schema describing a gob struct type.
@@ -166,53 +168,124 @@ class Encoder:
         Returns:
             The type ID assigned to *schema*.
         """
-        if schema.name in self._schema_registry:
-            return self._schema_registry[schema.name]
+        return self._define(schema)
 
-        # Recursively emit type defs for nested fields first
-        for field_desc in schema.fields.values():
-            self._pre_emit_field_type(field_desc)
+    def _define(self, field_desc: Any) -> int:
+        """Return the type ID for *field_desc*, first sending the definitions it needs.
 
-        # Assign a new type ID
-        type_id = self._next_id
-        self._next_id += 1
-        self._schema_registry[schema.name] = type_id
-
-        # Encode the wireType and write the framed type-definition message
-        wire_bytes = self._encode_struct_wire_type(schema, type_id)
-        msg = encode_int(-type_id) + wire_bytes
-        self._stream.write(encode_uint(len(msg)))
-        self._stream.write(msg)
-        return type_id
-
-    def _pre_emit_field_type(self, field_desc: object) -> None:
-        """Pre-emit any type definitions required by *field_desc*.
-
-        Called during :meth:`_emit_type_definition` so that all types
-        referenced by a struct's fields are defined before the struct itself.
-        Idempotent — all underlying emit methods cache by type signature.
+        Like Go's encoder, a struct type gets its ID before the types of its
+        fields do, and its definition is sent before theirs.  That is what
+        lets a type refer to itself (``type Node struct { Next *Node }``) or
+        to a type that refers back to it: by the time the walk reaches the
+        reference, the type already has an ID.  The definitions are collected
+        during the walk and written once it completes, so a walk that fails
+        part way (an unsupported field type, say) writes nothing and leaves
+        no ID assigned.
 
         Args:
-            field_desc: A field type descriptor (int, Schema, SliceOf,
-                MapOf, or ArrayOf).
+            field_desc: A bootstrap type ID, ``Schema``, ``SliceOf``,
+                ``MapOf``, ``ArrayOf`` or ``SemanticType``.
+
+        Raises:
+            GobEncodeError: if a descriptor in the type graph is not supported.
         """
+        return self._walk(lambda: self._type_id(field_desc))
+
+    def _walk(self, assign: Callable[[], int]) -> int:
+        """Run *assign*, which assigns type IDs, then write the definitions it queued."""
+        if self._pending is not None:  # already inside a walk
+            return assign()
+        self._pending = []
+        try:
+            type_id = assign()
+        except BaseException:
+            for registry, key in reversed(self._undo):
+                del registry[key]
+            self._next_id -= len(self._undo)
+            raise
+        finally:
+            pending, self._pending = self._pending, None
+            self._undo = []
+        for message in pending:
+            self._stream.write(encode_uint(len(message)))
+            self._stream.write(message)
+        return type_id
+
+    def _new_id(self, registry: dict, key: Any) -> int:
+        """Assign the next type ID to *key* in *registry* (during a walk)."""
+        type_id = self._next_id
+        self._next_id += 1
+        registry[key] = type_id
+        self._undo.append((registry, key))
+        return type_id
+
+    def _type_id(self, field_desc: Any) -> int:
+        """Return the type ID for *field_desc*, queueing any new definitions (during a walk)."""
         if isinstance(field_desc, Schema):
-            self._emit_type_definition(field_desc)
-        elif isinstance(field_desc, SliceOf):
-            self._pre_emit_field_type(field_desc.elem_type)
-            elem_id = self._field_desc_to_type_id(field_desc.elem_type)
-            self._emit_slice_type_definition(elem_id)
-        elif isinstance(field_desc, MapOf):
-            self._pre_emit_field_type(field_desc.key_type)
-            self._pre_emit_field_type(field_desc.val_type)
-            key_id = self._field_desc_to_type_id(field_desc.key_type)
-            val_id = self._field_desc_to_type_id(field_desc.val_type)
-            self._emit_map_type_definition(key_id, val_id)
-        elif isinstance(field_desc, ArrayOf):
-            self._pre_emit_field_type(field_desc.elem_type)
-            elem_id = self._field_desc_to_type_id(field_desc.elem_type)
-            self._emit_array_type_definition(elem_id, field_desc.length)
-        # int bootstrap IDs need no pre-emission
+            return self._struct_type_id(field_desc)
+        if isinstance(field_desc, SliceOf):
+            elem_id = self._type_id(field_desc.elem_type)
+            return self._collection_type_id(
+                ("slice", elem_id), lambda tid: self._encode_slice_wire_type(elem_id, tid)
+            )
+        if isinstance(field_desc, ArrayOf):
+            elem_id = self._type_id(field_desc.elem_type)
+            length = field_desc.length
+            return self._collection_type_id(
+                ("array", elem_id, length),
+                lambda tid: self._encode_array_wire_type(elem_id, length, tid),
+            )
+        if isinstance(field_desc, MapOf):
+            key_id = self._type_id(field_desc.key_type)
+            val_id = self._type_id(field_desc.val_type)
+            return self._collection_type_id(
+                ("map", key_id, val_id),
+                lambda tid: self._encode_map_wire_type(key_id, val_id, tid),
+            )
+        if isinstance(field_desc, SemanticType):
+            return field_desc.wire_type
+        if type(field_desc) is int and BOOL <= field_desc <= INTERFACE:
+            return field_desc
+        raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
+
+    def _struct_key(self, schema: Schema) -> Any:
+        """Return the registry key for *schema*: its name, or its identity if unnamed.
+
+        Go sends a struct type it first reached as a map key or element with an
+        empty name, so a decoded stream can hold several unnamed struct types;
+        those must not share one ID.
+        """
+        if schema.name:
+            return schema.name
+        if not any(s is schema for s in self._anonymous):
+            self._anonymous.append(schema)
+        return ("", id(schema))
+
+    def _struct_type_id(self, schema: Schema) -> int:
+        """Return the type ID of struct *schema*, queueing its definition first if new."""
+        key = self._struct_key(schema)
+        type_id = self._schema_registry.get(key)
+        if type_id is not None:
+            return type_id
+        type_id = self._new_id(self._schema_registry, key)
+        # Hold this definition's place ahead of its fields' definitions.
+        assert self._pending is not None
+        slot = len(self._pending)
+        self._pending.append(b"")
+        fields = [(name, self._type_id(desc)) for name, desc in schema.fields.items()]
+        self._pending[slot] = encode_int(-type_id) + self._encode_struct_wire_type(
+            schema.name, fields, type_id
+        )
+        return type_id
+
+    def _collection_type_id(self, key: tuple, wire: Callable[[int], bytes]) -> int:
+        """Return the type ID registered under *key*, queueing a definition built by *wire* if new."""
+        type_id = self._collection_registry.get(key)
+        if type_id is None:
+            type_id = self._new_id(self._collection_registry, key)
+            assert self._pending is not None
+            self._pending.append(encode_int(-type_id) + wire(type_id))
+        return type_id
 
     def _emit_value(self, type_id: int, payload: bytes) -> None:
         """Write a framed value message.
@@ -316,7 +389,7 @@ class Encoder:
             self._emit_value(BYTES, b"\x00" + encode_bytes(value))
         elif isinstance(value, list):
             resolved_elem = self._resolve_elem_type(value, elem_type, "list")
-            elem_type_id = self._field_desc_to_type_id(resolved_elem)
+            elem_type_id = self._define(resolved_elem)
             if array_length is not None:
                 if len(value) != array_length:
                     raise GobEncodeError(
@@ -342,8 +415,8 @@ class Encoder:
                     "cannot encode empty dict without key_type and elem_type; "
                     "pass key_type=GOB_STRING, elem_type=GOB_INT etc."
                 )
-            key_type_id = self._field_desc_to_type_id(resolved_key)
-            elem_type_id_d = self._field_desc_to_type_id(resolved_elem_d)
+            key_type_id = self._define(resolved_key)
+            elem_type_id_d = self._define(resolved_elem_d)
             type_id = self._emit_map_type_definition(key_type_id, elem_type_id_d)
             payload = b"\x00" + encode_uint(len(value))
             for k, v in value.items():
@@ -667,37 +740,6 @@ class Encoder:
                 return cls_schema
         return self._infer_type_id(value)
 
-    def _field_desc_to_type_id(self, field_desc: int | Schema | SliceOf | MapOf | ArrayOf) -> int:
-        """Return the gob type ID for *field_desc*, emitting a type definition if needed.
-
-        For ``Schema`` descriptors the type definition is emitted on first call
-        (idempotent thereafter).  For collection descriptors the appropriate
-        collection type definition is emitted.  For integer bootstrap IDs the
-        value is returned directly.
-
-        Args:
-            field_desc: A bootstrap type ID, ``Schema``, ``SliceOf``,
-                ``MapOf``, or ``ArrayOf`` descriptor.
-
-        Returns:
-            The resolved gob type ID.
-        """
-        if isinstance(field_desc, Schema):
-            return self._emit_type_definition(field_desc)
-        if isinstance(field_desc, SliceOf):
-            elem_id = self._field_desc_to_type_id(field_desc.elem_type)
-            return self._emit_slice_type_definition(elem_id)
-        if isinstance(field_desc, MapOf):
-            key_id = self._field_desc_to_type_id(field_desc.key_type)
-            val_id = self._field_desc_to_type_id(field_desc.val_type)
-            return self._emit_map_type_definition(key_id, val_id)
-        if isinstance(field_desc, ArrayOf):
-            elem_id = self._field_desc_to_type_id(field_desc.elem_type)
-            return self._emit_array_type_definition(elem_id, field_desc.length)
-        if isinstance(field_desc, SemanticType):
-            return field_desc.wire_type
-        return field_desc  # int bootstrap type ID
-
     def _resolve_elem_type(
         self, value: list, elem_type: int | Schema | None, label: str
     ) -> int | Schema:
@@ -727,66 +769,44 @@ class Encoder:
         """Ensure a SliceWireType definition is emitted and return its type ID.
 
         Args:
-            elem_type_id: Bootstrap type ID of the slice's element type.
+            elem_type_id: Type ID of the slice's element type.
 
         Returns:
             The type ID assigned to this slice type.
         """
-        key = ("slice", elem_type_id)
-        if key in self._collection_registry:
-            return self._collection_registry[key]
-        type_id = self._next_id
-        self._next_id += 1
-        self._collection_registry[key] = type_id
-        wire_bytes = self._encode_slice_wire_type(elem_type_id, type_id)
-        msg = encode_int(-type_id) + wire_bytes
-        self._stream.write(encode_uint(len(msg)))
-        self._stream.write(msg)
-        return type_id
+        return self._walk(lambda: self._collection_type_id(
+            ("slice", elem_type_id), lambda tid: self._encode_slice_wire_type(elem_type_id, tid)
+        ))
 
     def _emit_array_type_definition(self, elem_type_id: int, length: int) -> int:
         """Ensure an ArrayWireType definition is emitted and return its type ID.
 
         Args:
-            elem_type_id: Bootstrap type ID of the array's element type.
+            elem_type_id: Type ID of the array's element type.
             length: The fixed number of elements in the array.
 
         Returns:
             The type ID assigned to this array type.
         """
-        key = ("array", elem_type_id, length)
-        if key in self._collection_registry:
-            return self._collection_registry[key]
-        type_id = self._next_id
-        self._next_id += 1
-        self._collection_registry[key] = type_id
-        wire_bytes = self._encode_array_wire_type(elem_type_id, length, type_id)
-        msg = encode_int(-type_id) + wire_bytes
-        self._stream.write(encode_uint(len(msg)))
-        self._stream.write(msg)
-        return type_id
+        return self._walk(lambda: self._collection_type_id(
+            ("array", elem_type_id, length),
+            lambda tid: self._encode_array_wire_type(elem_type_id, length, tid),
+        ))
 
     def _emit_map_type_definition(self, key_type_id: int, elem_type_id: int) -> int:
         """Ensure a MapWireType definition is emitted and return its type ID.
 
         Args:
-            key_type_id: Bootstrap type ID of the map's key type.
-            elem_type_id: Bootstrap type ID of the map's element type.
+            key_type_id: Type ID of the map's key type.
+            elem_type_id: Type ID of the map's element type.
 
         Returns:
             The type ID assigned to this map type.
         """
-        key = ("map", key_type_id, elem_type_id)
-        if key in self._collection_registry:
-            return self._collection_registry[key]
-        type_id = self._next_id
-        self._next_id += 1
-        self._collection_registry[key] = type_id
-        wire_bytes = self._encode_map_wire_type(key_type_id, elem_type_id, type_id)
-        msg = encode_int(-type_id) + wire_bytes
-        self._stream.write(encode_uint(len(msg)))
-        self._stream.write(msg)
-        return type_id
+        return self._walk(lambda: self._collection_type_id(
+            ("map", key_type_id, elem_type_id),
+            lambda tid: self._encode_map_wire_type(key_type_id, elem_type_id, tid),
+        ))
 
     def _emit_gob_encoder_type_definition(self, type_name: str) -> int:
         """Ensure a marshaler WireType definition is emitted for *type_name*; return its type ID.
@@ -819,40 +839,45 @@ class Encoder:
     # Wire type encoding helpers
     # -----------------------------------------------------------------------
 
-    def _encode_struct_wire_type(self, schema: Schema, type_id: int) -> bytes:
-        """Encode *schema* as a WireType struct (StructT variant at field position 2).
+    def _encode_struct_wire_type(
+        self, name: str, fields: list[tuple[str, int]], type_id: int
+    ) -> bytes:
+        """Encode a struct type as a WireType struct (StructT variant at field position 2).
 
         The WireType outer struct encodes field 2 (StructT) using a delta of 3
         (advancing from the conceptual starting position of -1 to field index 2).
 
         Args:
-            schema: The Schema to encode.
+            name: The struct's Go type name.
+            fields: Its fields' names and type IDs, in order.
             type_id: The type ID that will be embedded in the CommonType.id field.
 
         Returns:
             The encoded wireType bytes (outer WireType struct, including its
             terminator, but *not* the framing byte-count or the type-id prefix).
         """
-        struct_bytes = self._encode_struct_wire_type_fields(schema, type_id)
+        struct_bytes = self._encode_struct_wire_type_fields(name, fields, type_id)
         # WireType outer: delta=3 (field 2 = StructT), inline StructWireType, terminator
         return encode_uint(3) + struct_bytes + encode_uint(0)
 
-    def _encode_struct_wire_type_fields(self, schema: Schema, type_id: int) -> bytes:
+    def _encode_struct_wire_type_fields(
+        self, name: str, fields: list[tuple[str, int]], type_id: int
+    ) -> bytes:
         """Encode the fields of a StructWireType struct inline.
 
         Field 0 = CommonType (name + id), field 1 = Fields (count + FieldWireTypes).
 
         Args:
-            schema: The Schema to encode.
+            name: The struct's Go type name.
+            fields: Its fields' names and type IDs, in order.
             type_id: The type ID for the CommonType.id field.
 
         Returns:
             The encoded StructWireType bytes including its own struct terminator.
         """
-        common_bytes = self._encode_common_type(schema.name, type_id)
-        fields_payload = encode_uint(len(schema.fields))
-        for field_name, field_desc in schema.fields.items():
-            field_type_id = self._resolve_field_type_id(field_desc)
+        common_bytes = self._encode_common_type(name, type_id)
+        fields_payload = encode_uint(len(fields))
+        for field_name, field_type_id in fields:
             fields_payload += self._encode_field_wire_type(field_name, field_type_id)
 
         result = encode_uint(1) + common_bytes     # delta=1 → field 0 (CommonType)
@@ -988,60 +1013,3 @@ class Encoder:
         result += encode_uint(1) + encode_int(type_id)  # delta=1 → field 1 (Id)
         result += encode_uint(0)                         # struct terminator
         return result
-
-    def _resolve_field_type_id(self, field_desc: int | Schema | SliceOf | MapOf | ArrayOf) -> int:
-        """Resolve a field descriptor to a concrete gob type ID.
-
-        All necessary type definitions must already have been emitted via
-        :meth:`_pre_emit_field_type` before this is called (e.g. from within
-        :meth:`_emit_type_definition`).
-
-        Args:
-            field_desc: A bootstrap type ID, nested Schema, or collection
-                descriptor (SliceOf, MapOf, ArrayOf).
-
-        Returns:
-            The gob type ID for the field's type.
-
-        Raises:
-            GobEncodeError: if a type has no ID assigned yet.
-        """
-        if isinstance(field_desc, Schema):
-            name = field_desc.name
-            if name not in self._schema_registry:
-                raise GobEncodeError(
-                    f"nested schema {name!r} has no type ID assigned yet; "
-                    "ensure _emit_type_definition is called for nested schemas first"
-                )
-            return self._schema_registry[name]
-        if isinstance(field_desc, SliceOf):
-            elem_id = self._resolve_field_type_id(field_desc.elem_type)
-            key = ("slice", elem_id)
-            if key not in self._collection_registry:
-                raise GobEncodeError(
-                    f"slice type for elem_id={elem_id} has no type ID assigned yet; "
-                    "ensure _pre_emit_field_type is called first"
-                )
-            return self._collection_registry[key]
-        if isinstance(field_desc, MapOf):
-            key_id = self._resolve_field_type_id(field_desc.key_type)
-            val_id = self._resolve_field_type_id(field_desc.val_type)
-            key = ("map", key_id, val_id)
-            if key not in self._collection_registry:
-                raise GobEncodeError(
-                    f"map type for key_id={key_id}, val_id={val_id} has no type ID yet; "
-                    "ensure _pre_emit_field_type is called first"
-                )
-            return self._collection_registry[key]
-        if isinstance(field_desc, ArrayOf):
-            elem_id = self._resolve_field_type_id(field_desc.elem_type)
-            key = ("array", elem_id, field_desc.length)
-            if key not in self._collection_registry:
-                raise GobEncodeError(
-                    f"array type for elem_id={elem_id}, len={field_desc.length} has no type ID yet; "
-                    "ensure _pre_emit_field_type is called first"
-                )
-            return self._collection_registry[key]
-        if isinstance(field_desc, SemanticType):
-            return field_desc.wire_type
-        return field_desc  # int bootstrap type ID
