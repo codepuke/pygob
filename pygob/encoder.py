@@ -18,7 +18,18 @@ from pygob.codec import (
     encode_uint,
 )
 from pygob.exceptions import GobEncodeError
-from pygob.types import ArrayOf, GobEncoded, GobStruct, MapOf, Schema, SemanticType, SliceOf, UInt
+from pygob.types import (
+    ArrayOf,
+    GobEncoded,
+    GobStruct,
+    MapOf,
+    Marshaler,
+    Schema,
+    SemanticType,
+    SliceOf,
+    UInt,
+    _check_kind,
+)
 from pygob.wire import BOOL, BYTES, COMPLEX, FIRST_USER_ID, FLOAT, INT, INTERFACE, STRING, UINT
 
 
@@ -72,8 +83,7 @@ class Encoder:
         self._marshaler_type_registry: dict[str, str] = {}
         if codecs:
             for type_name, codec in codecs.items():
-                self._gobencoder_registry[type_name] = codec.encode
-                self._marshaler_type_registry[type_name] = codec.marshaler_type
+                self.register_codec(type_name, codec.encode, codec.marshaler_type)
 
     def register(self, go_name: str, schema: Schema) -> None:
         """Register a concrete type for interface field encoding.
@@ -99,27 +109,34 @@ class Encoder:
     ) -> None:
         """Register a custom encoder for a GobEncoder, BinaryMarshaler, or TextMarshaler type.
 
-        When :meth:`encode_gob_encoded` is called with a *type_name* that has a
-        registered codec and a non-``GobEncoded`` value, *encode_fn* is invoked
-        to convert the Python value to opaque bytes.
+        *encode_fn* converts a Python value to the type's marshaled bytes
+        whenever one is encoded under *type_name*: by
+        :meth:`encode_gob_encoded`, or as a struct field, element or map entry
+        described by ``Marshaler(type_name, ...)``.  A ``GobEncoded`` value
+        never goes through it; its bytes are written as they are.
 
         Args:
-            type_name: The Go type name (e.g. ``"Time"``).
+            type_name: The unqualified Go type name (e.g. ``"Time"``).
             encode_fn: A callable ``(value) -> bytes`` that serialises the
                 Python value to the opaque byte representation expected by Go.
+                An exception it raises surfaces as ``GobEncodeError``.
             marshaler_type: The Go interface the type implements: ``"gob"``
                 (GobEncoder, the default), ``"binary"`` (BinaryMarshaler), or
                 ``"text"`` (TextMarshaler).  Must match the Go side.
+
+        Raises:
+            ValueError: if *marshaler_type* is not one of the three.
         """
+        self._marshaler_type_registry[type_name] = _check_kind(marshaler_type)
         self._gobencoder_registry[type_name] = encode_fn
-        self._marshaler_type_registry[type_name] = marshaler_type
 
     def encode_gob_encoded(self, value: Any, type_name: str) -> None:
-        """Encode *value* as a GobEncoder-type gob message.
+        """Encode *value* as a top-level value of a marshaler type.
 
-        If *value* is a :class:`~pygob.types.GobEncoded` instance its ``.data``
-        bytes are used directly.  Otherwise a codec registered via
-        :meth:`register_codec` is called to produce the bytes.
+        If *value* is a :class:`~pygob.types.GobEncoded` instance, its bytes
+        are written as they are, with its kind.  Otherwise the codec registered
+        under *type_name* produces the bytes, and the kind is the one it was
+        registered with.
 
         Args:
             value: A ``GobEncoded`` instance, or an arbitrary Python object for
@@ -128,21 +145,46 @@ class Encoder:
 
         Raises:
             GobEncodeError: if *value* is not a ``GobEncoded`` and no codec
-                is registered for *type_name*.
+                is registered for *type_name*, or the codec fails.
         """
         if isinstance(value, GobEncoded):
+            desc = Marshaler(type_name, value.kind)
             data = value.data
-        elif type_name in self._gobencoder_registry:
-            data = self._gobencoder_registry[type_name](value)
         else:
+            desc = Marshaler(type_name, self._marshaler_type_registry.get(type_name, "gob"))
+            data = self._marshal(value, desc)
+        type_id = self._define(desc)
+        self._emit_value(type_id, b"\x00" + encode_bytes(data))
+
+    def _marshal(self, value: Any, desc: Marshaler) -> bytes:
+        """Return the marshaled bytes of *value*, a value of marshaler type *desc*."""
+        if isinstance(value, GobEncoded):
+            if (value.type_name, value.kind) != (desc.type_name, desc.kind):
+                raise GobEncodeError(
+                    f"{value!r} cannot stand for a value of marshaler type "
+                    f"{desc.type_name!r} ({desc.kind})"
+                )
+            return value.data
+        encode_fn = self._gobencoder_registry.get(desc.type_name)
+        if encode_fn is None:
             raise GobEncodeError(
-                f"no encoder registered for GobEncoder type {type_name!r}; "
+                f"no encoder registered for marshaler type {desc.type_name!r}; "
                 "call register_codec(type_name, encode_fn) first, "
                 "or pass a GobEncoded instance"
             )
-        type_id = self._emit_gob_encoder_type_definition(type_name)
-        payload = b"\x00" + encode_uint(len(data)) + data
-        self._emit_value(type_id, payload)
+        try:
+            data = encode_fn(value)
+        except GobEncodeError:
+            raise
+        except Exception as exc:
+            raise GobEncodeError(
+                f"codec for {desc.type_name!r} rejected {value!r}: {exc}"
+            ) from exc
+        if not isinstance(data, (bytes, bytearray)):
+            raise GobEncodeError(
+                f"codec for {desc.type_name!r} returned {type(data).__name__}, not bytes"
+            )
+        return bytes(data)
 
     def encode_interface(self, value: Any) -> None:
         """Encode a concrete interface value to the stream.
@@ -241,6 +283,12 @@ class Encoder:
             return self._collection_type_id(
                 ("map", key_id, val_id),
                 lambda tid: self._encode_map_wire_type(key_id, val_id, tid),
+            )
+        if isinstance(field_desc, Marshaler):
+            name, kind = field_desc.type_name, field_desc.kind
+            return self._collection_type_id(
+                ("marshaler", name, kind),
+                lambda tid: self._encode_gob_encoder_wire_type(name, tid, kind),
             )
         if isinstance(field_desc, SemanticType):
             return field_desc.wire_type
@@ -447,7 +495,7 @@ class Encoder:
         """
         if value is None:
             return True
-        if isinstance(field_desc, (Schema, SliceOf, MapOf, ArrayOf)):
+        if isinstance(field_desc, (Schema, SliceOf, MapOf, ArrayOf, Marshaler)):
             return False
         if field_desc == BOOL:
             return value == False  # noqa: E712 — intentional loose check
@@ -523,6 +571,8 @@ class Encoder:
                 result += self._encode_field_value(k, field_desc.key_type)
                 result += self._encode_field_value(v, field_desc.val_type)
             return result
+        if isinstance(field_desc, Marshaler):
+            return encode_bytes(self._marshal(value, field_desc))
         if field_desc == INTERFACE:
             return self._encode_interface_field(value)
         if field_desc == BOOL:
@@ -734,6 +784,8 @@ class Encoder:
         """
         if isinstance(value, GobStruct):
             return value.gob_schema
+        if isinstance(value, GobEncoded):
+            return Marshaler(value.type_name, value.kind)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             cls_schema = getattr(type(value), "__gob_schema__", None)
             if cls_schema is not None:
@@ -814,26 +866,8 @@ class Encoder:
         The wire field variant (GobEncoderT/BinaryMarshalerT/TextMarshalerT) is
         determined by the *marshaler_type* registered via ``register_codec`` or
         the ``codecs=`` constructor kwarg (default: ``"gob"`` = GobEncoderT).
-
-        Args:
-            type_name: The Go type name for the marshaler type.
-
-        Returns:
-            The type ID assigned to this marshaler type.
         """
-        if type_name in self._schema_registry:
-            return self._schema_registry[type_name]
-
-        type_id = self._next_id
-        self._next_id += 1
-        self._schema_registry[type_name] = type_id
-
-        marshaler_type = self._marshaler_type_registry.get(type_name, "gob")
-        wire_bytes = self._encode_gob_encoder_wire_type(type_name, type_id, marshaler_type)
-        msg = encode_int(-type_id) + wire_bytes
-        self._stream.write(encode_uint(len(msg)))
-        self._stream.write(msg)
-        return type_id
+        return self._define(Marshaler(type_name, self._marshaler_type_registry.get(type_name, "gob")))
 
     # -----------------------------------------------------------------------
     # Wire type encoding helpers
@@ -995,8 +1029,7 @@ class Encoder:
             + encode_uint(0)                # inner WireType terminator
         )
         # Map marshaler_type to the outer WireType delta (field index + 1, since we start from -1)
-        _DELTA = {"gob": 5, "binary": 6, "text": 7}
-        delta = _DELTA.get(marshaler_type, 5)
+        delta = {"gob": 5, "binary": 6, "text": 7}[marshaler_type]
         return encode_uint(delta) + inner_bytes + encode_uint(0)
 
     def _encode_field_wire_type(self, name: str, type_id: int) -> bytes:

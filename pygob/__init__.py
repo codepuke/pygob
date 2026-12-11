@@ -5,7 +5,7 @@ from __future__ import annotations
 from io import BytesIO
 from typing import Any
 
-from pygob.codecs import DEFAULT_CODECS, Codec
+from pygob.codecs import DEFAULT_CODECS, Codec, Unrepresentable
 from pygob.decoder import Decoder
 from pygob.encoder import Encoder
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobEncodeError, GobError
@@ -23,6 +23,7 @@ from pygob.types import (
     GobEncoded,
     GobStruct,
     MapOf,
+    Marshaler,
     Schema,
     SemanticType,
     SliceOf,
@@ -47,6 +48,7 @@ __all__ = [
     "SliceOf",
     "MapOf",
     "ArrayOf",
+    "Marshaler",
     # Type constants
     "GOB_BOOL",
     "GOB_BYTES",
@@ -65,6 +67,7 @@ __all__ = [
     # Codecs
     "Codec",
     "DEFAULT_CODECS",
+    "Unrepresentable",
     # Convenience functions
     "encode",
     "decode",

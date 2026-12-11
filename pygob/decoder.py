@@ -10,7 +10,8 @@ if TYPE_CHECKING:
 
 from pygob.codec import BufferReader
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
-from pygob.types import ArrayOf, GobEncoded, GobStruct, MapOf, Schema, SliceOf
+from pygob.codecs import Unrepresentable
+from pygob.types import ArrayOf, GobEncoded, GobStruct, MapOf, Marshaler, Schema, SliceOf
 from pygob.wire import (
     ARRAY_TYPE,
     BOOL,
@@ -153,19 +154,26 @@ class Decoder:
         instead of returning a raw ``GobEncoded`` wrapper.
 
         Args:
-            type_name: The Go type name (e.g. ``"time.Time"``).
-            decode_fn: A callable ``(bytes) -> Any`` that decodes the marshaled bytes.
-                An exception it raises surfaces as ``GobDecodeError``.
+            type_name: The unqualified Go type name as it appears on the wire
+                (e.g. ``"Time"``).
+            decode_fn: A callable ``(bytes) -> Any`` that decodes the marshaled
+                bytes.  If it raises :class:`~pygob.codecs.Unrepresentable`,
+                the decoder returns the ``GobEncoded`` instead; any other
+                exception it raises surfaces as ``GobDecodeError``.
         """
         self._codec_registry[type_name] = decode_fn
 
-    def _apply_codec(self, type_name: str, data: bytes) -> Any:
-        """Return decoded value for a marshaler type, using a registered codec if available."""
+    def _apply_codec(self, wt: WireType, data: bytes) -> Any:
+        """Return the value of a marshaler type: its codec's result, or the ``GobEncoded``."""
+        type_name = wt.common.name
+        kind = _marshaler_kind(wt)
         decode_fn = self._codec_registry.get(type_name)
         if decode_fn is None:
-            return GobEncoded(type_name, data)
+            return GobEncoded(type_name, data, kind)
         try:
             return decode_fn(data)
+        except Unrepresentable:
+            return GobEncoded(type_name, data, kind)
         except GobError:
             raise
         except Exception as exc:
@@ -390,12 +398,8 @@ class Decoder:
         if read_scalar is not None:
             return read_scalar(cur)
         wt = None if type_id == INTERFACE else self._wire_type(type_id)
-        if wt is not None and (
-            wt.gob_encoder_t is not None
-            or wt.binary_marshaler_t is not None
-            or wt.text_marshaler_t is not None
-        ):
-            return self._apply_codec(wt.common.name, cur.read_bytes_value())
+        if wt is not None and _marshaler_kind(wt):
+            return self._apply_codec(wt, cur.read_bytes_value())
 
         if self._depth >= self._max_depth:
             raise GobDecodeError(f"value nests deeper than max_depth ({self._max_depth})")
@@ -581,6 +585,9 @@ class Decoder:
             return type_id
         if wt.struct_t is not None:
             return self._struct_schema(type_id, wt.struct_t)
+        kind = _marshaler_kind(wt)
+        if kind:
+            return Marshaler(wt.common.name, kind)
         if type_id in pending:
             return type_id
         pending.add(type_id)
@@ -599,3 +606,14 @@ class Decoder:
         finally:
             pending.discard(type_id)
         return type_id
+
+
+def _marshaler_kind(wt: WireType) -> str:
+    """Return ``"gob"``, ``"binary"`` or ``"text"`` for a marshaler type, else ``""``."""
+    if wt.gob_encoder_t is not None:
+        return "gob"
+    if wt.binary_marshaler_t is not None:
+        return "binary"
+    if wt.text_marshaler_t is not None:
+        return "text"
+    return ""

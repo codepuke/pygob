@@ -90,6 +90,27 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// Event holds two marshaler fields: time.Time is a GobEncoder and uuid.UUID
+// a BinaryMarshaler (as in generate_testdata.go).
+type Event struct {
+	At time.Time
+	ID uuid.UUID
+}
+
+// eventView renders an Event as JSON-ready data: the instant, its zone
+// offset in seconds, whether its location is UTC, and the UUID. It matches
+// eventView in generate_testdata.go.
+func eventView(e Event) map[string]interface{} {
+	_, offset := e.At.Zone()
+	return map[string]interface{}{
+		"unix":   e.At.Unix(),
+		"nsec":   e.At.Nanosecond(),
+		"offset": offset,
+		"utc":    e.At.Location() == time.UTC,
+		"id":     e.ID.String(),
+	}
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer (as in generate_testdata.go).
@@ -414,6 +435,24 @@ func run(testName string, data []byte) {
 
 	case "ping_stream":
 		decodeStream[Ping](data)
+
+	// --- Marshaler fields: every Event in the stream, rendered by eventView ---
+	case "event_stream":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		views := []interface{}{}
+		for {
+			var e Event
+			err := dec.Decode(&e)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", len(views), err))
+				return
+			}
+			views = append(views, eventView(e))
+		}
+		writeOK(views)
 
 	// --- BinaryMarshaler: time.Time ---
 	case "scalar_time":

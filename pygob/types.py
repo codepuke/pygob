@@ -273,6 +273,8 @@ def _hashable(desc: Any) -> Any:
         return ("MapOf", _hashable(desc.key_type), _hashable(desc.val_type))
     if isinstance(desc, ArrayOf):
         return ("ArrayOf", _hashable(desc.elem_type), desc.length)
+    if isinstance(desc, Marshaler):
+        return desc
     return repr(desc)
 
 
@@ -284,10 +286,10 @@ class Schema:
     or SemanticType instances for named primitive types (GOB_DURATION, etc.).
     """
 
-    def __init__(self, name: str, **fields: int | Schema | SliceOf | MapOf | ArrayOf | SemanticType) -> None:
+    def __init__(self, name: str, **fields: int | Schema | SliceOf | MapOf | ArrayOf | Marshaler | SemanticType) -> None:
         self.name = name
         # Preserve insertion order (Python 3.7+ dicts are ordered)
-        self.fields: dict[str, int | Schema | SliceOf | MapOf | ArrayOf | SemanticType] = dict(fields)
+        self.fields: dict[str, int | Schema | SliceOf | MapOf | ArrayOf | Marshaler | SemanticType] = dict(fields)
 
     # A decoded recursive type (``type Node struct { Next *Node }``) has a
     # schema that contains itself; it prints as ``...`` where it recurs.
@@ -371,20 +373,93 @@ class GobStruct:
         return self._fields.get(key, default)
 
 
-class GobEncoded:
-    """Holds opaque bytes for a type implementing GobEncoder, BinaryMarshaler, or TextMarshaler."""
+#: The three marshaler interfaces gob knows, by the names pygob uses for them.
+MARSHALER_KINDS = ("gob", "binary", "text")
 
-    def __init__(self, type_name: str, data: bytes) -> None:
-        self.type_name = type_name
-        self.data = data
+
+def _check_kind(kind: str) -> str:
+    if kind not in MARSHALER_KINDS:
+        raise ValueError(f"marshaler kind must be 'gob', 'binary' or 'text', got {kind!r}")
+    return kind
+
+
+class GobEncoded:
+    """The marshaled bytes of a value whose Go type implements a marshaler.
+
+    *kind* says which interface wrote them: ``"gob"`` for ``GobEncoder``,
+    ``"binary"`` for ``encoding.BinaryMarshaler``, ``"text"`` for
+    ``encoding.TextMarshaler``.  The decoder sets it from the stream, and the
+    encoder writes a ``GobEncoded`` back with the same kind and the same
+    bytes, without consulting any codec, so a value decoded without a codec
+    (or one its codec could not represent) round-trips exactly.
+
+    A ``GobEncoded`` is immutable and hashable, so it can be a ``dict`` key,
+    as a Go ``map[uuid.UUID]int`` decoded without codecs needs.
+    """
+
+    __slots__ = ("type_name", "data", "kind")
+
+    type_name: str
+    data: bytes
+    kind: str
+
+    def __init__(self, type_name: str, data: bytes, kind: str = "gob") -> None:
+        object.__setattr__(self, "type_name", type_name)
+        object.__setattr__(self, "data", bytes(data))
+        object.__setattr__(self, "kind", _check_kind(kind))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("GobEncoded is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("GobEncoded is immutable")
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, GobEncoded):
             return NotImplemented
-        return self.type_name == other.type_name and self.data == other.data
+        return (self.type_name, self.data, self.kind) == (other.type_name, other.data, other.kind)
+
+    def __hash__(self) -> int:
+        return hash((GobEncoded, self.type_name, self.data, self.kind))
 
     def __repr__(self) -> str:
-        return f"GobEncoded({self.type_name!r}, {self.data!r})"
+        return f"GobEncoded({self.type_name!r}, {self.data!r}, {self.kind!r})"
+
+    def __reduce__(self) -> tuple:
+        return (GobEncoded, (self.type_name, self.data, self.kind))
+
+
+class Marshaler:
+    """Field type descriptor for a Go type that implements a marshaler.
+
+    Go's ``time.Time`` is a ``GobEncoder`` and ``uuid.UUID`` a
+    ``BinaryMarshaler``; on the wire each is a named blob of bytes.  Describe
+    such a field by the type's unqualified Go name and its *kind*
+    (``"gob"``, ``"binary"`` or ``"text"``, which must match the Go side)::
+
+        Schema("Event", At=Marshaler("Time", "gob"), ID=Marshaler("UUID", "binary"))
+
+    A field value is a :class:`GobEncoded`, written as it is, or any value a
+    codec registered under *type_name* can encode.  Decoded schemas describe
+    marshaler fields this way, so a decoded struct re-encodes as it came.
+    """
+
+    __slots__ = ("type_name", "kind")
+
+    def __init__(self, type_name: str, kind: str = "gob") -> None:
+        self.type_name = type_name
+        self.kind = _check_kind(kind)
+
+    def __repr__(self) -> str:
+        return f"Marshaler({self.type_name!r}, {self.kind!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Marshaler):
+            return NotImplemented
+        return self.type_name == other.type_name and self.kind == other.kind
+
+    def __hash__(self) -> int:
+        return hash(("Marshaler", self.type_name, self.kind))
 
 
 # ---------------------------------------------------------------------------

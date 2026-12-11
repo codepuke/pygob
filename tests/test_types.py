@@ -17,6 +17,7 @@ from pygob.types import (
     GOB_STRING,
     GOB_UINT,
     MapOf,
+    Marshaler,
     Schema,
     SliceOf,
     UInt,
@@ -265,6 +266,50 @@ class TestGobEncoded:
         ge = GobEncoded("time.Time", b"\x01")
         assert "GobEncoded" in repr(ge)
         assert "time.Time" in repr(ge)
+        assert repr(GobEncoded("UUID", b"\x01", "binary")) == "GobEncoded('UUID', b'\\x01', 'binary')"
+
+    def test_kind(self):
+        assert GobEncoded("Time", b"\x01").kind == "gob"
+        assert GobEncoded("UUID", b"\x01", "binary").kind == "binary"
+        assert GobEncoded("Name", b"x", kind="text").kind == "text"
+        assert GobEncoded("T", b"\x01", "binary") != GobEncoded("T", b"\x01", "gob")
+        with pytest.raises(ValueError, match="marshaler kind"):
+            GobEncoded("T", b"\x01", "json")
+
+    def test_immutable_and_hashable(self):
+        ge = GobEncoded("UUID", bytearray(b"\x01"), "binary")
+        assert type(ge.data) is bytes
+        with pytest.raises(AttributeError):
+            ge.data = b"\x02"
+        with pytest.raises(AttributeError):
+            ge.kind = "gob"
+        assert hash(ge) == hash(GobEncoded("UUID", b"\x01", "binary"))
+        assert {ge: 1}[GobEncoded("UUID", b"\x01", "binary")] == 1
+
+    def test_pickle(self):
+        import pickle
+
+        ge = GobEncoded("UUID", b"\x01", "binary")
+        assert pickle.loads(pickle.dumps(ge)) == ge
+
+
+class TestMarshaler:
+    def test_fields_and_default_kind(self):
+        assert (Marshaler("Time").type_name, Marshaler("Time").kind) == ("Time", "gob")
+
+    def test_equality_and_hash(self):
+        assert Marshaler("UUID", "binary") == Marshaler("UUID", "binary")
+        assert Marshaler("UUID", "binary") != Marshaler("UUID", "gob")
+        assert len({Marshaler("UUID", "binary"), Marshaler("UUID", "binary")}) == 1
+        assert SliceOf(Marshaler("UUID", "binary")) == SliceOf(Marshaler("UUID", "binary"))
+        assert hash(SliceOf(Marshaler("UUID", "binary"))) == hash(SliceOf(Marshaler("UUID", "binary")))
+
+    def test_repr(self):
+        assert repr(Marshaler("UUID", "binary")) == "Marshaler('UUID', 'binary')"
+
+    def test_rejects_unknown_kind(self):
+        with pytest.raises(ValueError, match="marshaler kind"):
+            Marshaler("T", "json")
 
 
 # ---------------------------------------------------------------------------

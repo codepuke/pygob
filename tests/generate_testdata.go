@@ -108,6 +108,15 @@ type S []S
 // Rec holds an S, so its schema has to describe one.
 type Rec struct{ Nest S }
 
+// --- Marshaler fields ---
+
+// Event holds two marshaler fields: time.Time is a GobEncoder and uuid.UUID
+// a BinaryMarshaler.
+type Event struct {
+	At time.Time
+	ID uuid.UUID
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
@@ -435,7 +444,67 @@ func main() {
 		Rec{Nest: S{S{}, S{S{}}}},
 	)
 
+	// --- Marshaler fields ---
+	// Times with microsecond precision, so a codec that holds microseconds
+	// re-encodes them exactly. The zone offsets that are not whole minutes
+	// (local mean time) use the 16-byte version 2 encoding; the last four
+	// times are beyond what Python's datetime can hold.
+	genEvents(dir, "marshaler_events",
+		Event{At: time.Date(2009, 11, 10, 23, 0, 0, 123456000, time.UTC), ID: testUUID},
+		Event{
+			At: time.Date(2009, 11, 10, 18, 0, 0, 500000000, time.FixedZone("EST", -5*3600)),
+			ID: uuid.MustParse("f47ac10b-58cc-4372-a567-0e02b2c3d479"),
+		},
+		Event{}, // both fields zero, so neither is sent
+		Event{At: time.Date(1900, 1, 1, 0, 0, 0, 0, time.FixedZone("LMT", 19*60+32))},
+		Event{At: time.Date(1883, 11, 18, 12, 3, 58, 0, time.FixedZone("LMT", -(4*3600+56*60+2)))},
+		Event{At: time.Date(20000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		Event{At: time.Date(-5, 3, 1, 0, 0, 0, 0, time.UTC)},
+		Event{At: time.Date(9999, 12, 31, 23, 30, 0, 0, time.UTC).In(time.FixedZone("", 3600))},
+		Event{At: time.Date(2000, 1, 1, 0, 0, 0, 0, time.FixedZone("", 25*3600))},
+	)
+
 	fmt.Println("Done generating test data.")
+}
+
+// genEvents writes a stream of Event values. Its sidecar holds what
+// encoding/gob decodes from the stream, rendered by eventView, which
+// tests/go_verify shares; the Python tests check pygob's values themselves.
+func genEvents(dir, name string, events ...Event) {
+	data := encodeAll(events)
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	views := make([]interface{}, len(events))
+	for i := range events {
+		var e Event
+		if err := dec.Decode(&e); err != nil {
+			log.Fatalf("%s: decoding value %d: %v", name, i, err)
+		}
+		views[i] = eventView(e)
+	}
+	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_marshalers.py", "values": views})
+}
+
+// eventView renders an Event as JSON-ready data: the instant, its zone
+// offset in seconds, whether its location is UTC, and the UUID.
+func eventView(e Event) M {
+	_, offset := e.At.Zone()
+	return M{
+		"unix":   e.At.Unix(),
+		"nsec":   e.At.Nanosecond(),
+		"offset": offset,
+		"utc":    e.At.Location() == time.UTC,
+		"id":     e.ID.String(),
+	}
+}
+
+// encodeAll encodes each of values in turn with one encoder.
+func encodeAll[T any](values []T) []byte {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range values {
+		must(enc.Encode(v))
+	}
+	return buf.Bytes()
 }
 
 // genMap writes a fixture holding the map m alone, with its entries in key

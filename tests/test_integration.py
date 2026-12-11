@@ -215,7 +215,12 @@ def test_decode_testdata(name: str) -> None:
     gob_bytes, spec = load_testdata(name)
     dec = Decoder(io.BytesIO(gob_bytes))
 
-    if isinstance(spec, dict) and spec["type"] == "stream":
+    if isinstance(spec, dict) and spec["type"] == "custom":
+        # A fixture whose values the generic comparison cannot describe
+        # (codec values, map keys that are not strings, errors) is checked
+        # by its own tests.
+        assert (Path(__file__).parent.parent / spec["checked_by"]).is_file()
+    elif isinstance(spec, dict) and spec["type"] == "stream":
         # spec["values"] is what encoding/gob decodes from the stream.
         decoded = [tree(dec.decode()) for _ in spec["values"]]
         assert decoded == spec["values"]

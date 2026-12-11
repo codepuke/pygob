@@ -58,78 +58,117 @@ class Codec:
     marshaler_type: str = "gob"  # "gob", "binary", or "text"
 
 
+class Unrepresentable(Exception):
+    """Raised by a codec's decode function for well-formed bytes it cannot represent.
+
+    The bytes are a valid value of the Go type, but no value of the codec's
+    Python type can hold it: a ``time.Time`` in the year 20000, say, which
+    ``datetime`` cannot.  The decoder then returns the raw
+    :class:`~pygob.types.GobEncoded` instead, which re-encodes exactly.  Raise
+    any other exception for bytes that are not a valid value at all; the
+    decoder reports those as ``GobDecodeError``.
+    """
+
+
 # ---------------------------------------------------------------------------
 # time.Time codec
 # ---------------------------------------------------------------------------
 
-# Go's time.Time MarshalBinary format (15 bytes):
-#   version   uint8  (always 1)
-#   sec_y1    int64  big-endian  seconds since year 1, Jan 1, 00:00:00 UTC
-#   nsec      int32  big-endian  nanoseconds [0, 999999999]
-#   off_min   int16  big-endian  UTC offset in minutes; -1 means UTC
+# Go's time.Time MarshalBinary format, as UnmarshalBinary accepts it:
+#   version   uint8  1, or 2 when the zone offset is not a whole number of
+#                    minutes (local mean time, LMT)
+#   sec       int64  big-endian  seconds since year 1, Jan 1, 00:00:00 UTC
+#   nsec      int32  big-endian  nanoseconds; Go's encoder writes [0, 999999999]
+#   off_min   int16  big-endian  zone offset in minutes east of UTC; -1 means UTC
+#   off_sec   int8   version 2 only: the offset's seconds, with the offset's sign
 #
-# Relationship to Unix epoch:
-#   Unix epoch (1970-01-01) is 62135596800 seconds after year-1 epoch.
+# Version 1 is exactly 15 bytes and version 2 exactly 16; anything else is not
+# a time.Time.
 
-_UNIX_TO_Y1_OFFSET = 62135596800  # seconds from year-1 epoch to Unix epoch
+_V1_LEN = 15
+_V2_LEN = 16
+_Y1 = datetime(1, 1, 1, tzinfo=timezone.utc)
+_ONE_DAY = 86400
 
 
 class TimeCodec:
-    """Codec for Go's time.Time (BinaryMarshaler, gob type name "Time")."""
+    """Codec for Go's time.Time (GobEncoder, gob type name "Time")."""
 
     @staticmethod
     def decode(data: bytes) -> datetime:
-        """Decode a 15-byte Go time.Time binary payload to datetime.datetime."""
-        if len(data) != 15:
-            raise ValueError(f"time.Time binary payload must be 15 bytes, got {len(data)}")
+        """Decode a Go time.Time binary payload to an aware datetime.datetime.
+
+        Accepts exactly what Go's ``time.Time.UnmarshalBinary`` accepts.
+        Python's ``datetime`` holds microseconds, so nanoseconds below that are
+        dropped.
+
+        Raises:
+            ValueError: if *data* is not a time.Time (wrong length or version).
+            Unrepresentable: if it is one, but ``datetime`` cannot hold it: a
+                year outside 1-9999, a zone offset of 24 hours or more, or a
+                nanosecond count Go's encoder never writes.
+        """
+        if not data:
+            raise ValueError("time.Time binary payload is empty")
         version = data[0]
-        if version != 1:
+        if version not in (1, 2):
             raise ValueError(f"unsupported time.Time binary version {version}")
-        sec_since_y1 = struct.unpack(">q", data[1:9])[0]
-        nsec = struct.unpack(">i", data[9:13])[0]
-        offset_min = struct.unpack(">h", data[13:15])[0]
+        want = _V1_LEN if version == 1 else _V2_LEN
+        if len(data) != want:
+            raise ValueError(
+                f"time.Time binary version {version} payload must be {want} bytes, got {len(data)}"
+            )
+        sec, nsec, offset_min = struct.unpack(">qih", data[1:15])
+        offset = offset_min * 60
+        if version == 2:
+            offset += struct.unpack(">b", data[15:16])[0]
 
-        unix_sec = sec_since_y1 - _UNIX_TO_Y1_OFFSET
-        if offset_min == -1:
-            tz = timezone.utc
+        if not 0 <= nsec < 1_000_000_000:
+            raise Unrepresentable(f"nanosecond count {nsec} is outside [0, 1e9)")
+        if offset == -60:
+            tz = timezone.utc  # Go's marker for UTC
+        elif -_ONE_DAY < offset < _ONE_DAY:
+            tz = timezone(timedelta(seconds=offset))
         else:
-            tz = timezone(timedelta(minutes=offset_min))
-
-        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-        dt = epoch + timedelta(seconds=unix_sec, microseconds=nsec // 1000)
-        return dt.astimezone(tz)
+            raise Unrepresentable(f"zone offset of {offset} seconds is 24 hours or more")
+        try:
+            return (_Y1 + timedelta(seconds=sec, microseconds=nsec // 1000)).astimezone(tz)
+        except OverflowError as exc:
+            raise Unrepresentable(f"time is outside datetime's years 1-9999: {exc}") from None
 
     @staticmethod
     def encode(dt: datetime) -> bytes:
-        """Encode a datetime.datetime to a 15-byte Go time.Time binary payload.
+        """Encode a datetime.datetime as Go's time.Time.MarshalBinary would.
 
-        Note: Python datetime has only microsecond precision. Sub-microsecond
-        nanoseconds cannot be represented and will be lost on a decode→encode
-        round-trip of Go values that carry nanosecond precision.
+        A naive datetime is taken to be UTC, and so is any zero offset.  An
+        offset that is not a whole number of minutes is written as version 2,
+        as Go writes local mean time.
+
+        Raises:
+            ValueError: for an offset Go cannot write: one with a fraction of a
+                second, or one from -1 to -119 seconds, whose minutes would be
+                -1, Go's marker for UTC.
         """
         if dt.tzinfo is None:
-            # Treat naive datetime as UTC
             dt = dt.replace(tzinfo=timezone.utc)
+        utc_offset = dt.utcoffset() or timedelta(0)
+        delta = dt - _Y1
+        sec = delta.days * _ONE_DAY + delta.seconds
+        nsec = delta.microseconds * 1000
 
-        # Seconds since year-1 epoch
-        epoch_y1 = datetime(1, 1, 1, tzinfo=timezone.utc)
-        delta = dt.astimezone(timezone.utc) - epoch_y1
-        sec_since_y1 = int(delta.total_seconds())
-        # Nanoseconds — Python datetime has only microsecond precision
-        nsec = dt.microsecond * 1000
-
-        utc_offset = dt.utcoffset()
-        if utc_offset is None or utc_offset == timedelta(0):
-            offset_min = -1  # sentinel for UTC
-        else:
-            offset_min = int(utc_offset.total_seconds() / 60)
-
-        return (
-            struct.pack("B", 1)            # version
-            + struct.pack(">q", sec_since_y1)  # sec since year-1
-            + struct.pack(">i", nsec)          # nanoseconds
-            + struct.pack(">h", offset_min)    # UTC offset minutes
-        )
+        if not utc_offset:
+            return struct.pack(">Bqih", 1, sec, nsec, -1)
+        if utc_offset.microseconds:
+            raise ValueError(f"time.Time cannot hold a zone offset of {utc_offset}")
+        offset = utc_offset.days * _ONE_DAY + utc_offset.seconds
+        # Go divides with truncation toward zero; the seconds keep the sign.
+        offset_min = abs(offset) // 60 * (1 if offset > 0 else -1)
+        offset_sec = offset - offset_min * 60
+        if offset_min == -1:
+            raise ValueError(f"time.Time cannot hold a zone offset of {utc_offset}")
+        if offset_sec:
+            return struct.pack(">Bqihb", 2, sec, nsec, offset_min, offset_sec)
+        return struct.pack(">Bqih", 1, sec, nsec, offset_min)
 
 
 # ---------------------------------------------------------------------------

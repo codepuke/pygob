@@ -307,7 +307,7 @@ enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
 
 ## GobEncoder / BinaryMarshaler types
 
-Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, raw_bytes)`. pygob ships built-in codecs for the most common types.
+Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, raw_bytes, kind)`, where `kind` is `"gob"`, `"binary"` or `"text"`. The encoder writes a `GobEncoded` back verbatim, with its kind, so such values round-trip exactly. pygob ships built-in codecs for the most common types.
 
 ### Built-in codecs
 
@@ -343,6 +343,23 @@ enc = pygob.Encoder(buf, codecs=pygob.DEFAULT_CODECS)
 enc.encode_gob_encoded(datetime(2009, 11, 10, 23, 0, 0, tzinfo=timezone.utc), "Time")
 enc.encode_gob_encoded(uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8"), "UUID")
 ```
+
+In a struct, describe a marshaler field with `Marshaler(type_name, kind)`. Its value may be a `GobEncoded`, or a value the type's codec encodes. Structs decoded from Go carry these descriptors, so they re-encode with or without codecs:
+
+```python
+from pygob import Marshaler, Schema
+
+# Go: type Event struct { At time.Time; ID uuid.UUID }
+EventSchema = Schema("Event", At=Marshaler("Time", "gob"), ID=Marshaler("UUID", "binary"))
+data = pygob.encode(
+    {"At": datetime(2009, 11, 10, 23, 0, tzinfo=timezone.utc),
+     "ID": uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")},
+    schema=EventSchema,
+    codecs=pygob.DEFAULT_CODECS,
+)
+```
+
+The time codec accepts exactly what Go's `time.Time.UnmarshalBinary` accepts (15-byte version 1, and 16-byte version 2 for zone offsets with seconds); anything else raises `GobDecodeError`. A valid time that `datetime` cannot hold (a year outside 1-9999, an offset of 24 hours or more) decodes to its `GobEncoded`, which re-encodes unchanged. A custom codec's decode function can do the same by raising `pygob.Unrepresentable`.
 
 ### Custom codecs
 
@@ -530,9 +547,9 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` | `dict+Schema`, `GobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value | registered concrete type (see [Interface values](#interface-values)) |
-| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes)` or custom type if codec registered | `encode_gob_encoded()` |
-| `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` | `encode_gob_encoded(dt, "Time")` |
-| `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `encode_gob_encoded(u, "UUID")` |
+| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
+| `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
+| `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
 | `time.Duration` | `int` (nanoseconds) | `timedelta` with `GOB_DURATION` in schema |
 | any named primitive (e.g. `type Status string`) | underlying primitive | custom Python type with `SemanticType` |
 

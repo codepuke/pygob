@@ -20,9 +20,9 @@ title: Type Mapping & Limitations
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` | `dict` + `Schema`, `GobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value | registered concrete type — see [Interface Values](interfaces) |
-| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes)`, or a custom type with a codec | `encode_gob_encoded()` |
-| `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` | `encode_gob_encoded(dt, "Time")` |
-| `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `encode_gob_encoded(u, "UUID")` |
+| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
+| `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime`, or `GobEncoded` beyond its range | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
+| `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
 | `time.Duration` | `int` (nanoseconds) | `timedelta` with `GOB_DURATION` in the schema |
 | named primitive (e.g. `type Status string`) | underlying primitive | custom Python type via `SemanticType` |
 

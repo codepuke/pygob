@@ -1433,9 +1433,10 @@ def test_encode_gob_encoded_type_def_emitted_once():
 def test_encode_gob_encoded_distinct_types_get_distinct_ids():
     """Two GobEncoded values with different type names get different type IDs."""
     enc, _ = _make_encoder()
-    enc._emit_gob_encoder_type_definition("TypeA")
-    enc._emit_gob_encoder_type_definition("TypeB")
-    assert enc._schema_registry["TypeA"] != enc._schema_registry["TypeB"]
+    id_a = enc._emit_gob_encoder_type_definition("TypeA")
+    id_b = enc._emit_gob_encoder_type_definition("TypeB")
+    assert id_a != id_b
+    assert enc._emit_gob_encoder_type_definition("TypeA") == id_a
 
 
 def test_encode_gob_encoded_via_encode_gob_encoded_method():

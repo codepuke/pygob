@@ -12,8 +12,12 @@ handles each differently, because they look different on the wire.
 
 Types implementing one of these interfaces — `time.Time` and `uuid.UUID` being
 the common ones — appear on the wire as an opaque byte blob tagged with a type
-name. Without a codec, pygob decodes them to `GobEncoded(type_name, data)`,
-which preserves the bytes exactly so the value can be re-encoded untouched.
+name. Without a codec, pygob decodes them to `GobEncoded(type_name, data, kind)`,
+where `kind` says which interface wrote the bytes: `"gob"` for `GobEncoder`,
+`"binary"` for `BinaryMarshaler`, `"text"` for `TextMarshaler`. The encoder
+writes a `GobEncoded` back with the same kind and the same bytes, without
+consulting any codec, so the value round-trips exactly. A `GobEncoded` is
+immutable and hashable, so it can also be a `dict` key.
 
 ### Built-in codecs
 
@@ -56,6 +60,50 @@ The full round trip for each built-in codec:
 
 :::examples uuid-values
 
+The time codec accepts exactly what Go's `time.Time.UnmarshalBinary` accepts:
+version 1 at exactly 15 bytes, and version 2 at exactly 16, which Go writes for
+a zone offset that is not a whole number of minutes (the local mean time of
+historical zones). Anything else raises `GobDecodeError`. A valid time that
+`datetime` cannot hold, such as one in the year 20000 or with a zone offset of
+24 hours or more, decodes to its `GobEncoded` instead, so decoding succeeds and
+the value re-encodes unchanged. Two things do not survive the trip into a
+`datetime`: nanoseconds below a microsecond, and the difference between UTC and
+a fixed zero offset, which both come back as UTC.
+
+Encoding goes the other way: a `datetime` whose offset has seconds becomes
+version 2, as in Go, and an offset Go cannot write (a fraction of a second, or
+from -1 to -119 seconds) raises `GobEncodeError`.
+
+### Marshaler fields in a struct
+
+Inside a struct, describe a marshaler field with `Marshaler(type_name, kind)`.
+Its value may be a `GobEncoded` of that type, or anything the codec registered
+under `type_name` can encode:
+
+```python
+import uuid
+from datetime import datetime, timezone
+import pygob
+from pygob import Marshaler, Schema
+
+# Go: type Event struct { At time.Time; ID uuid.UUID }
+EventSchema = Schema("Event", At=Marshaler("Time", "gob"), ID=Marshaler("UUID", "binary"))
+
+data = pygob.encode(
+    {"At": datetime(2009, 11, 10, 23, 0, tzinfo=timezone.utc),
+     "ID": uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")},
+    schema=EventSchema,
+    codecs=pygob.DEFAULT_CODECS,
+)
+event = pygob.decode(data, codecs=pygob.DEFAULT_CODECS)
+print(event.At.year)   # 2009
+```
+
+The kind must match the Go type: `time.Time` is a `GobEncoder`, and
+`uuid.UUID` a `BinaryMarshaler`; Go refuses a stream that says otherwise. A
+struct decoded from Go already describes its marshaler fields this way, so it
+re-encodes as it came, with codecs or without.
+
 ### Custom codecs
 
 Any marshaler type can be given a codec. Pass them at construction, or register
@@ -83,6 +131,12 @@ with open("scalar_time.gob", "rb") as f:
     dec.register_codec("Time", decode_time)
     t = dec.decode()
 ```
+
+A decode function raises an exception for bytes that are not a valid value,
+which surfaces as `GobDecodeError`. For bytes that are valid but that its Python
+type cannot hold, it raises `pygob.Unrepresentable` instead, and the decoder
+returns the `GobEncoded`. An exception from an encode function surfaces as
+`GobEncodeError`.
 
 A complete both-sides example, bridging a Go `type Celsius float64` whose
 marshaler writes eight big-endian IEEE-754 bytes:
