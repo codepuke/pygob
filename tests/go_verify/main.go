@@ -179,6 +179,45 @@ func tree(v reflect.Value) interface{} {
 	}
 }
 
+// typedTree renders v as tree does, except that a non-nil interface becomes
+// {"$T": its dynamic type, "v": its value}, so a test can check which Go type
+// a decoded interface holds (tree renders int and int64 alike).
+func typedTree(v reflect.Value) interface{} {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return map[string]interface{}{"$T": v.Elem().Type().String(), "v": typedTree(v.Elem())}
+	case reflect.Pointer:
+		if v.IsNil() {
+			return nil
+		}
+		return typedTree(v.Elem())
+	case reflect.Struct:
+		m := map[string]interface{}{"$type": v.Type().Name()}
+		for i := 0; i < v.NumField(); i++ {
+			m[v.Type().Field(i).Name] = typedTree(v.Field(i))
+		}
+		return m
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, v.Len())
+		for i := range out {
+			out[i] = typedTree(v.Index(i))
+		}
+		return out
+	case reflect.Map:
+		m := map[string]interface{}{}
+		iter := v.MapRange()
+		for iter.Next() {
+			m[fmt.Sprint(iter.Key().Interface())] = typedTree(iter.Value())
+		}
+		return m
+	default:
+		return v.Interface()
+	}
+}
+
 // --- Result type ---
 
 type result struct {
@@ -216,6 +255,11 @@ func decodeOne[T any](data []byte) {
 // decodeStream decodes every value in data as a T, up to a clean io.EOF, and
 // writes them rendered by tree.
 func decodeStream[T any](data []byte) {
+	decodeStreamWith[T](data, tree)
+}
+
+// decodeStreamWith is decodeStream with the renderer given.
+func decodeStreamWith[T any](data []byte, render func(reflect.Value) interface{}) {
 	dec := gob.NewDecoder(bytes.NewReader(data))
 	values := []interface{}{}
 	for {
@@ -228,7 +272,7 @@ func decodeStream[T any](data []byte) {
 			writeErr(fmt.Sprintf("decode value %d: %v", len(values), err))
 			return
 		}
-		values = append(values, tree(reflect.ValueOf(v)))
+		values = append(values, render(reflect.ValueOf(&v).Elem()))
 	}
 	writeOK(values)
 }
@@ -423,6 +467,16 @@ func run(testName string, data []byte) {
 		}
 		writeOK(v)
 
+	// Every Container value in the stream, rendered by typedTree, so each
+	// interface value shows the Go type it decoded to.
+	case "container_stream":
+		decodeStreamWith[Container](data, typedTree)
+
+	// Every top-level interface value in the stream (Go's Encode(&x) with x
+	// of type any), rendered by typedTree.
+	case "any_stream":
+		decodeStreamWith[interface{}](data, typedTree)
+
 	// --- Multi-message stream ---
 	// Two Point values encoded with a shared Encoder (type def sent once).
 	case "multi_message":
@@ -560,6 +614,11 @@ func main() {
 	gob.Register(L3{})
 	gob.Register(Bag{})
 	gob.Register(Span{})
+	gob.Register(Container{})
+	// Go registers the basic types and slices of them itself, but not maps
+	// or other composites: a reader must register those it expects.
+	gob.Register(map[string]int{})
+	gob.Register([]interface{}{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")

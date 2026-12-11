@@ -1350,24 +1350,6 @@ def test_encode_interface_type_def_emitted_only_once():
     assert r2["Value"]["X"] == 3
 
 
-def test_encode_interface_encode_interface_method():
-    """encode_interface() is a convenience wrapper equivalent to encode() for GobStruct."""
-    from pygob.types import GobStruct
-
-    point_schema = Schema("Point", X=INT, Y=INT)
-    point = GobStruct("Point", point_schema, X=10, Y=20)
-
-    buf1 = io.BytesIO()
-    enc1 = Encoder(buf1)
-    enc1.encode(point)
-
-    buf2 = io.BytesIO()
-    enc2 = Encoder(buf2)
-    enc2.encode_interface(point)
-
-    assert buf1.getvalue() == buf2.getvalue()
-
-
 # ---------------------------------------------------------------------------
 # Task 5.9 — GobEncoder / BinaryMarshaler encoding
 # ---------------------------------------------------------------------------

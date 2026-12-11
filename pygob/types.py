@@ -524,6 +524,76 @@ class Marshaler:
         return hash(("Marshaler", self.type_name, self.kind))
 
 
+class GobInterface:
+    """A value to encode as a Go interface value, with its concrete type.
+
+    A Go ``interface{}`` (``any``) holds a concrete value of some type, and
+    gob writes that type's name, as ``gob.Register`` knows it, ahead of the
+    value.  Python values do not say which Go type they are (an ``int`` could
+    be ``int``, ``int64`` or ``time.Duration``), so wrap one in a
+    ``GobInterface`` to put it in an interface field, slice element or map
+    entry, or to encode it as a top-level interface value::
+
+        GobInterface("int", GOB_INT, 42)
+        GobInterface("[]string", SliceOf(GOB_STRING), ["a", "b"])
+        GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1})
+        GobInterface("main.Point", PointSchema, {"X": 1, "Y": 2})
+
+    *go_name* is Go's ``reflect.Type.String()`` for a type Go registers
+    itself (``int``, ``string``, ``float64``, ``[]int``, ``[]uint8`` for
+    ``[]byte``, ``map[string]int``), or the name the Go program passed to
+    ``gob.Register``.  Go registers the basic types and slices of them, but
+    not maps or other composites: the Go reader must ``gob.Register`` those.
+    *wire_type* is a field type descriptor, as in a :class:`Schema`; it
+    cannot be ``GOB_INTERFACE``, since an interface always holds a concrete
+    type.  Struct values in interface fields need no wrapper when their type
+    is registered with ``Encoder.register`` or ``@gobstruct``.
+
+    A ``GobInterface`` is immutable, and hashable when its value is, so it
+    can be a key of a ``map[any]T``.
+    """
+
+    __slots__ = ("go_name", "wire_type", "value")
+
+    go_name: str
+    wire_type: Any
+    value: Any
+
+    def __init__(self, go_name: str, wire_type: Any, value: Any) -> None:
+        if not isinstance(go_name, str) or not go_name:
+            raise ValueError(f"GobInterface needs a Go type name, got {go_name!r}")
+        if type(wire_type) is int and wire_type == GOB_INTERFACE:
+            raise ValueError(
+                "GobInterface cannot hold an interface type: a Go interface value "
+                "always holds a concrete type"
+            )
+        object.__setattr__(self, "go_name", go_name)
+        object.__setattr__(self, "wire_type", wire_type)
+        object.__setattr__(self, "value", value)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("GobInterface is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("GobInterface is immutable")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, GobInterface):
+            return NotImplemented
+        return (self.go_name, self.wire_type, self.value) == (
+            other.go_name, other.wire_type, other.value
+        )
+
+    def __hash__(self) -> int:
+        return hash((GobInterface, self.go_name, _hashable(self.wire_type), self.value))
+
+    def __repr__(self) -> str:
+        return f"GobInterface({self.go_name!r}, {self.wire_type!r}, {self.value!r})"
+
+    def __reduce__(self) -> tuple:
+        return (GobInterface, (self.go_name, self.wire_type, self.value))
+
+
 # ---------------------------------------------------------------------------
 # @gobstruct decorator
 # ---------------------------------------------------------------------------

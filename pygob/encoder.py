@@ -21,6 +21,7 @@ from pygob.exceptions import GobEncodeError
 from pygob.types import (
     ArrayOf,
     GobEncoded,
+    GobInterface,
     GobStructBase,
     MapOf,
     Marshaler,
@@ -185,18 +186,6 @@ class Encoder:
                 f"codec for {desc.type_name!r} returned {type(data).__name__}, not bytes"
             )
         return bytes(data)
-
-    def encode_interface(self, value: Any) -> None:
-        """Encode a concrete interface value to the stream.
-
-        Convenience wrapper around :meth:`encode` for values that are used as
-        concrete types inside ``interface{}`` fields.  The concrete type must
-        have been registered with :meth:`register`.
-
-        Args:
-            value: A ``GobStruct`` or ``@gobstruct`` dataclass instance.
-        """
-        self.encode(value)
 
     def _emit_type_definition(self, schema: Schema) -> int:
         """Ensure a type definition for *schema* is emitted; return its type ID.
@@ -375,6 +364,8 @@ class Encoder:
           first entry, or may be supplied via *key_type* / *elem_type*
           (both required for empty dicts).
         * ``GobStruct`` or ``@gobstruct`` dataclass — struct encoding.
+        * ``GobInterface`` — a top-level interface value (type ID 8), as Go's
+          ``Encode(&x)`` with ``x`` of type ``any`` writes one.
 
         Args:
             value: The Python value to encode.
@@ -393,6 +384,13 @@ class Encoder:
         """
         if isinstance(value, GobEncoded) and schema is None:
             self.encode_gob_encoded(value, value.type_name)
+            return
+
+        if isinstance(value, GobInterface) and schema is None:
+            # A top-level interface value, as Go's Encode(&x) with x of type
+            # any writes it: interface type ID, singleton marker, the value.
+            payload = b"\x00" + self._encode_interface_field(value)
+            self._emit_value(INTERFACE, payload)
             return
 
         if isinstance(value, GobStructBase) and schema is None:
@@ -456,10 +454,10 @@ class Encoder:
         elif isinstance(value, dict):
             first_key = next(iter(value), None)
             resolved_key = key_type if key_type is not None else (
-                self._infer_field_desc(first_key) if first_key is not None else None
+                self._infer_field_desc(first_key) if value else None
             )
             resolved_elem_d = elem_type if elem_type is not None else (
-                self._infer_field_desc(value[first_key]) if first_key is not None else None
+                self._infer_field_desc(value[first_key]) if value else None
             )
             if resolved_key is None or resolved_elem_d is None:
                 raise GobEncodeError(
@@ -676,10 +674,10 @@ class Encoder:
         decoder reads any number of definitions before a value.
 
         Args:
-            value: ``None`` for a nil interface, or the concrete value: a
-                ``GobStruct`` or ``@gobstruct`` dataclass whose type has been
-                registered with :meth:`register` (or decorated, which
-                registers it).
+            value: ``None`` for a nil interface; a :class:`GobInterface`,
+                which names its concrete type; or a ``GobStruct`` or
+                ``@gobstruct`` dataclass whose type has been registered with
+                :meth:`register` (or decorated, which registers it).
 
         Returns:
             The interface value's bytes.
@@ -690,6 +688,21 @@ class Encoder:
         """
         if value is None:
             return encode_uint(0)  # nil interface: an empty type name
+        if isinstance(value, GobInterface):
+            desc = value.wire_type
+            concrete_type_id = self._define(desc)
+            if isinstance(desc, Schema):
+                body = self._encode_field_value(value.value, desc)
+            else:
+                # As at the top level, a value that is not a struct is sent as
+                # a singleton: field delta 0, then the value, zero or not.
+                body = b"\x00" + self._encode_field_value(value.value, desc)
+            return (
+                encode_string(value.go_name)
+                + encode_int(concrete_type_id)
+                + encode_uint(len(body))
+                + body
+            )
         if isinstance(value, GobStructBase):
             short_name = value.gob_type
             schema = value.gob_schema
@@ -703,8 +716,9 @@ class Encoder:
             schema = cls_schema
         else:
             raise GobEncodeError(
-                f"interface field value must be a GobStruct or @gobstruct dataclass, "
-                f"got {type(value).__name__!r}"
+                f"interface value must be a GobInterface, a GobStruct or a @gobstruct "
+                f"dataclass, got {type(value).__name__!r}; wrap it with its Go type, "
+                f"such as GobInterface('int', GOB_INT, 42)"
             )
 
         if short_name not in self._interface_registry:
@@ -789,6 +803,8 @@ class Encoder:
             return value.gob_schema
         if isinstance(value, GobEncoded):
             return Marshaler(value.type_name, value.kind)
+        if isinstance(value, GobInterface):
+            return INTERFACE
         if isinstance(value, tuple):
             if not value:
                 raise GobEncodeError(

@@ -29,11 +29,12 @@ with open("container.gob", "rb") as f:
 print(result.Value.X)   # 10 — concrete type decoded automatically
 ```
 
-## Python → Go: register the concrete type
+## Python → Go: name the concrete type
 
 Encoding is the direction that needs help, because pygob has to write a Go type
-name it cannot otherwise know. Register it against the concrete type's schema,
-using the fully-qualified Go name (`main.Point`, not `Point`).
+name it cannot otherwise know. For a struct, register the name against the
+concrete type's schema, using the fully-qualified Go name (`main.Point`, not
+`Point`).
 
 :::examples interface-values
 
@@ -42,8 +43,75 @@ element type of a slice or map (`SliceOf(GOB_INTERFACE)`,
 `MapOf(GOB_STRING, GOB_INTERFACE)`). A concrete value may itself hold interface
 fields; pygob sends each concrete type's definition once, as a message of its
 own ahead of the value that first uses it, so interfaces nest to any depth and
-Go decodes the result. The concrete value must be a struct: a `GobStruct` or
-an `@gobstruct` instance.
+Go decodes the result. A registered struct goes in as a `GobStruct` or an
+`@gobstruct` instance; any other value goes in as a `GobInterface`.
+
+## Any other value: `GobInterface`
+
+Go puts values of every type in interfaces, not only structs. A Python value
+does not say which Go type it is (an `int` could be Go's `int`, `int64` or
+`time.Duration`), so wrap it in `GobInterface(go_name, wire_type, value)`:
+
+```python
+import io
+from pygob import (
+    Decoder, Encoder, GobInterface, MapOf, Schema, SliceOf,
+    GOB_FLOAT, GOB_INT, GOB_INTERFACE, GOB_STRING,
+)
+
+# Go: type Container struct { Name string; Value any }
+ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
+
+buf = io.BytesIO()
+enc = Encoder(buf)
+enc.encode({"Name": "count", "Value": GobInterface("int", GOB_INT, 3)}, schema=ContainerSchema)
+enc.encode({"Name": "ratio", "Value": GobInterface("float64", GOB_FLOAT, 0.5)}, schema=ContainerSchema)
+enc.encode({"Name": "tags", "Value": GobInterface("[]string", SliceOf(GOB_STRING), ["a", "b"])},
+           schema=ContainerSchema)
+enc.encode({"Name": "counts", "Value": GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1})},
+           schema=ContainerSchema)
+
+buf.seek(0)
+dec = Decoder(buf)
+print([dec.decode().Value for _ in range(4)])   # [3, 0.5, ['a', 'b'], {'a': 1}]
+```
+
+`go_name` is the name Go knows the type by. For a type without a name of its
+own that is `reflect.Type.String()`: `int`, `string`, `float64`, `bool`,
+`[]int`, `[]string`, `[]uint8` for `[]byte`, `map[string]int`,
+`[]interface {}`. For a named type it is the name passed to `gob.Register`,
+such as `main.Point`. `wire_type` is a field type descriptor, as in a `Schema`
+(`GOB_INT`, `SliceOf(GOB_STRING)`, a `Schema` for a struct); it cannot be
+`GOB_INTERFACE`, since an interface always holds a value of a concrete type.
+The value may hold further interfaces, such as a `[]interface {}` of
+`GobInterface` elements.
+
+On the Go side, every type that arrives in an interface must be registered
+with `gob.Register`, except the ones Go registers itself: the basic types
+(`int`, `string`, `float64`, ...) and slices of them. Maps are not among them,
+so a Go program reading the `map[string]int` above needs:
+
+```go
+gob.Register(map[string]int{})
+```
+
+A value in an interface that is neither a `GobInterface` nor a struct raises
+`GobEncodeError`.
+
+## Top-level interface values
+
+Go's `enc.Encode(&x)`, with `x` of type `any`, writes a top-level interface
+value: the type name travels with it, and the reader decodes it with
+`var x any; dec.Decode(&x)`. Encode a `GobInterface` at the top level to write
+one:
+
+```python
+import pygob
+from pygob import GobInterface, GOB_INT
+
+data = pygob.encode(GobInterface("int", GOB_INT, 42))
+print(pygob.decode(data))   # 42
+```
 
 ## `@gobstruct` classes register themselves
 

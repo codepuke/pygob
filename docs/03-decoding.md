@@ -20,7 +20,7 @@ with open("my_file.gob", "rb") as f:
 Scalars decode to `int`, `float`, `bool`, `str`, `bytes`, and `complex`; slices
 and arrays to `list`; maps to `dict`. The one rich type is `GobStruct`. A map
 key is decoded hashable, so a struct key is a `FrozenGobStruct` and an array key
-a `tuple` (see Collections).
+a `tuple` (see [Collections](collections)).
 
 ## `GobStruct`
 

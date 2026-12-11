@@ -22,6 +22,7 @@ from pygob.types import (
     ArrayOf,
     FrozenGobStruct,
     GobEncoded,
+    GobInterface,
     GobStruct,
     GobStructBase,
     MapOf,
@@ -44,6 +45,7 @@ __all__ = [
     "FrozenGobStruct",
     "UInt",
     "GobEncoded",
+    "GobInterface",
     "gobstruct",
     # Semantic type aliases (named primitives)
     "SemanticType",

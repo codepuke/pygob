@@ -115,7 +115,7 @@ fieldType is: {Name string, Id int}
 | Python type | Gob type | Notes |
 |-------------|----------|-------|
 | `int` | signed int | Default |
-| `UInt(n)` | unsigned int | The ONE wrapper type |
+| `UInt(n)` | unsigned int | The one scalar wrapper type |
 | `bool` | bool | |
 | `float` | float64 | |
 | `complex` | complex128 | |
@@ -127,6 +127,7 @@ fieldType is: {Name string, Id int}
 | `GobStruct` / `FrozenGobStruct` | struct | Schema carried internally |
 | plain dict + Schema | struct | Schema provides type name and field types |
 | `@gobstruct` dataclass | struct | Schema derived from type annotations |
+| `GobInterface(go_name, wire_type, value)` | interface | In an interface field, element or key; a top-level interface value (type ID 8) at the top level |
 
 ### UInt
 
@@ -175,12 +176,14 @@ class GobStruct:
 
 ### Interface values
 
-Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set. The encoder needs a type name registry for interfaces:
+Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set. The encoder needs the concrete type's Go name. A struct can get it from a registry (`@gobstruct` classes register themselves):
 
 ```python
-encoder.register("Point", PointSchema)
-encoder.encode_interface(Point(X=22, Y=33))
+encoder.register("main.Point", PointSchema)
+encoder.encode({"Name": "box", "Value": point}, schema=ContainerSchema)
 ```
+
+Any value can be wrapped in `GobInterface(go_name, wire_type, value)`, which names its Go type (`reflect.Type.String()`: `int`, `[]int`, `[]uint8`, `map[string]int`, or the `gob.Register` name). At the top level it is written as a top-level interface value (type ID 8), as Go's `Encode(&x)` with `x any` does. Go pre-registers basic types and slices of them, not maps: go_verify registers `map[string]int{}` and `[]interface{}{}`.
 
 ### GobEncoder / BinaryMarshaler / TextMarshaler
 

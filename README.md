@@ -307,6 +307,18 @@ enc = Encoder(buf)
 enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
 ```
 
+Any other value goes into an interface wrapped in `GobInterface(go_name, wire_type, value)`, which says which Go type it is: a Python `int` could be Go's `int`, `int64` or `time.Duration`. `go_name` is the name Go knows the type by: `reflect.Type.String()` for unnamed types (`int`, `string`, `float64`, `[]int`, `[]uint8` for `[]byte`, `map[string]int`), or the name passed to `gob.Register`. `wire_type` is a field type descriptor, as in a `Schema`. Encoded at the top level, a `GobInterface` is a top-level interface value, as Go's `enc.Encode(&x)` with `x` of type `any` writes one:
+
+```python
+from pygob import GobInterface, MapOf, SliceOf, GOB_INT, GOB_STRING
+
+enc.encode({"Name": "count", "Value": GobInterface("int", GOB_INT, 3)}, schema=ContainerSchema)
+enc.encode({"Name": "tags", "Value": GobInterface("[]string", SliceOf(GOB_STRING), ["a", "b"])}, schema=ContainerSchema)
+enc.encode(GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1}))   # Go: var x any; dec.Decode(&x)
+```
+
+Go registers the basic types and slices of them itself, but not maps or other composites, so the Go reader must register those: `gob.Register(map[string]int{})`.
+
 ## GobEncoder / BinaryMarshaler types
 
 Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, raw_bytes, kind)`, where `kind` is `"gob"`, `"binary"` or `"text"`. The encoder writes a `GobEncoded` back verbatim, with its kind, so such values round-trip exactly. pygob ships built-in codecs for the most common types.
@@ -548,7 +560,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
-| `interface{}` | inner value | registered concrete type (see [Interface values](#interface-values)) |
+| `interface{}` | inner value | `GobInterface(go_name, wire_type, value)`, or a registered struct (see [Interface values](#interface-values)) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
@@ -557,7 +569,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 
 ## Limitations
 
-- **`interface{}` encoding requires type registration.** For Go→Python decoding, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing. However, for Python→Python or Python→Go encoding of interface fields, call `encoder.register(go_name, schema)` so the encoder knows the concrete type's schema. `@gobstruct`-decorated classes are auto-registered and do not require an explicit `register()` call.
+- **`interface{}` encoding needs the Go type's name.** For Go→Python decoding, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`, or, for a struct, call `encoder.register(go_name, schema)` (`@gobstruct`-decorated classes are auto-registered). The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself.
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).
