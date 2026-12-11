@@ -43,3 +43,6 @@ htmlcov/
 
 # Claude Code session state
 .claude/
+
+# Windows Zone.Identifier alternate data streams (created by WSL/NTFS)
+*:Zone.Identifier
