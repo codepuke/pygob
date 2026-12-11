@@ -38,6 +38,12 @@ title: Type Mapping & Limitations
   these itself; pygob follows suit.
 - **Array length is not preserved on decoded values.** Go `[3]int` decodes to a
   3-element `list`; re-encoding with the right schema restores the annotation.
+- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can
+  hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0`
+  (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and
+  `uint(1)`, which all decode to the Python `int` 1. Such entries share one
+  `dict` key, and the last one decoded wins. pygob does not raise on this, since
+  the data is valid; decode the map's keys yourself if the distinction matters.
 - **Map ordering is not stable.** Go map iteration order is random, so
   byte-level comparison of map-containing streams is meaningless. Compare
   decoded values.

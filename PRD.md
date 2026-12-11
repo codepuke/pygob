@@ -112,7 +112,7 @@ STRUCT_TYPE=20, FIELD_TYPE=21, FIELD_TYPE_SLICE=22, MAP_TYPE=23
 User types: FIRST_USER_ID = 65
 ```
 
-Go pre-decrements before assigning, so the first type in a fresh Go process gets ID 64. The C# encoder should also start at 65 (matching Go's stated constant) for test determinism.
+Go's `firstUserId` is 64, and the first user type a Go process defines gets ID 64. Go's decoder accepts any definition from 64 up, so an encoder that starts at 65, as pygob's does, is harmless. The C# encoder starts at 65 too, for test determinism.
 
 ### Wire Type Structures
 
@@ -847,9 +847,9 @@ Go's gob format for floats is NOT standard IEEE 754 big-endian. The 8 bytes of t
 
 When encoding a top-level `int`, `string`, `bool`, etc. (any non-struct), Go wraps it: the value message payload is `0x00 encoded_value`. The `0x00` is the delta=0 struct terminator... but for a singleton, it precedes the value rather than following it. This is because all top-level values in gob are conceptually struct fields; non-structs use this synthetic wrapper. Forgetting it causes decode of `0x00` as the value itself.
 
-### 7. User Type IDs Start at 65, But Go Pre-Decrements
+### 7. User Type IDs: Go Starts at 64, pygob at 65
 
-Go's `firstUserId` constant is 65, but Go's type allocator pre-decrements, meaning the first type actually allocated in a Go process is 64. Python matches Go's `firstUserId = 65` for test determinism. The C# encoder should also start at 65. If the C# encoder starts at 64, `scalar_int.gob` and other deterministic tests will mismatch.
+Go's `firstUserId` constant is 64, and the first type a Go process allocates gets ID 64. Python's encoder starts at 65; Go's decoder accepts any definition from 64 up, so the difference is harmless. The C# encoder should also start at 65, matching pygob, so the two ports' deterministic tests agree.
 
 ### 8. Type Definition Idempotency
 

@@ -34,6 +34,8 @@ FIELD_TYPE = 21
 FIELD_TYPE_SLICE = 22
 MAP_TYPE = 23
 
+# The encoder's first user type ID. Go's own firstUserId is 64, and a Go
+# process gives its first type ID 64; any ID from 64 up is valid on the wire.
 FIRST_USER_ID = 65
 
 # ---------------------------------------------------------------------------

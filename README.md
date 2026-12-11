@@ -270,19 +270,20 @@ with open("container.gob", "rb") as f:
 print(result.Value.X)   # 10  — concrete type decoded automatically
 ```
 
-For **Python→Go encoding**, register the concrete type so the encoder writes the correct Go type name into the interface field:
+For **Python→Go encoding**, register the concrete type so the encoder writes the correct Go type name into the interface field. The value must be a struct that carries its schema (a `GobStruct` or an `@gobstruct` instance), since a plain dict does not say which type it is:
 
 ```python
-from pygob import Encoder, Schema, GOB_INT, GOB_STRING
+from pygob import Encoder, GobStruct, Schema, GOB_INT, GOB_INTERFACE, GOB_STRING
 import io
 
 PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
-ContainerSchema = Schema("Container", Name=GOB_STRING, Value=8)  # 8 = GOB_INTERFACE
+ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 
 buf = io.BytesIO()
 enc = Encoder(buf)
 enc.register("main.Point", PointSchema)   # register with fully-qualified Go name
-enc.encode({"Name": "box", "Value": {"X": 10, "Y": 20}}, schema=ContainerSchema)
+point = GobStruct("Point", PointSchema, X=10, Y=20)
+enc.encode({"Name": "box", "Value": point}, schema=ContainerSchema)
 ```
 
 `@gobstruct`-decorated classes are auto-registered and do not need an explicit `register()` call:
@@ -541,6 +542,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).
+- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. Such entries share one `dict` key, and the last one decoded wins.
 - **Map ordering.** Go map iteration order is random, so byte-level comparison of map-containing gob streams is not reliable. Decode and compare values instead.
 - **Arbitrary-precision integers.** Python `int` is unbounded; gob is bounded to 64-bit integers. Values exceeding 64 bits will decode correctly in Python but will not be accepted by a standard Go decoder.
 - **`time.Duration` decodes as `int`.** Go `time.Duration` is a plain `int64` (nanoseconds) on the wire — no BinaryMarshaler, no GobEncoder. When decoding Go-generated gob without a schema, Duration fields arrive as Python `int`. Use `pygob.codecs.duration_to_timedelta()` to convert. For encoding, annotate the schema field with `GOB_DURATION` (or use a `timedelta` annotation in a `@gobstruct` dataclass) and pygob handles the conversion automatically.
@@ -634,9 +636,9 @@ cat tests/testdata/struct_simple.gob | go run ./tests/go_verify struct_simple
 
 ### Why byte-level comparison is limited to scalars and struct_simple
 
-Go's `encoding/gob` maintains a **global** type registry within a process. Type IDs accumulate across encoder instances: if `generate_testdata.go` registers `Point` first, then `MixedStruct`, then `NestedStruct`, they get IDs 64, 65, 66 in that process — starting from 64, one below `firstUserId = 65` in Go's source, due to a pre-decrement in the allocator.
+Go's `encoding/gob` maintains a **global** type registry within a process. Type IDs accumulate across encoder instances: if `generate_testdata.go` encodes `Point` first, then `MixedStruct`, then `NestedStruct`, they get IDs 64, 65, 66 in that process, starting from Go's `firstUserId`, which is 64.
 
-Python's `Encoder` always starts fresh at `FIRST_USER_ID = 65`, matching Go's stated constant. A standalone Python encode of any struct always assigns it ID 65, which will differ from Go's accumulated IDs for any type other than the very first one registered in a Go process.
+Python's `Encoder` always starts fresh at `FIRST_USER_ID = 65`. Go accepts any type ID from 64 up, so the difference is harmless, but a standalone Python encode of any struct assigns it ID 65, which differs from the ID Go gives the same type.
 
 Consequence: byte-level comparison against Go-generated `.gob` files is reliable for:
 - All scalars (no user type IDs involved)

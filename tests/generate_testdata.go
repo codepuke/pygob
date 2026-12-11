@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -270,8 +271,9 @@ func main() {
 
 	// --- Maps ---
 
-	gen(dir, "map_string_int",
-		func(e *gob.Encoder) { must(e.Encode(map[string]int{"one": 1, "two": 2})) },
+	// A map of two or more entries has as many encodings as orders of its
+	// entries; genMap keeps these fixtures deterministic.
+	genMap(dir, "map_string_int", map[string]int{"one": 1, "two": 2},
 		M{
 			"type":      "map",
 			"key_type":  "string",
@@ -281,8 +283,7 @@ func main() {
 
 	// map[int]string: JSON object keys are always strings, so the Python test
 	// must convert them back to int. The "key_type" field signals this.
-	gen(dir, "map_int_string",
-		func(e *gob.Encoder) { must(e.Encode(map[int]string{1: "one", 2: "two"})) },
+	genMap(dir, "map_int_string", map[int]string{1: "one", 2: "two"},
 		M{
 			"type":      "map",
 			"key_type":  "int",
@@ -437,6 +438,76 @@ func main() {
 	fmt.Println("Done generating test data.")
 }
 
+// genMap writes a fixture holding the map m alone, with its entries in key
+// order (see sortedMapStream).
+func genMap(dir, name string, m interface{}, sidecar interface{}) {
+	write(dir, name, sortedMapStream(m), sidecar)
+}
+
+// sortedMapStream encodes the map m alone in a stream, with its entries
+// sorted by key. gob writes map entries in Go's randomized iteration order and
+// offers no way to sort them, so encode until an attempt comes out sorted.
+// An entry's bytes are what a fresh encoder writes for a one-entry map
+// holding it, so an attempt is sorted when its map holds those entries in
+// key order. Keys sort by their %#v rendering, which is enough to fix an
+// order.
+func sortedMapStream(m interface{}) []byte {
+	mv := reflect.ValueOf(m)
+	keys := mv.MapKeys()
+	sort.Slice(keys, func(i, j int) bool {
+		return fmt.Sprintf("%#v", keys[i].Interface()) < fmt.Sprintf("%#v", keys[j].Interface())
+	})
+	var want []byte
+	for _, k := range keys {
+		one := reflect.MakeMapWithSize(mv.Type(), 1)
+		one.SetMapIndex(k, mv.MapIndex(k))
+		want = append(want, mapEntries(encodeOne(one.Interface()))...)
+	}
+	for attempt := 0; attempt < 1000; attempt++ {
+		data := encodeOne(m)
+		if bytes.Equal(mapEntries(data), want) {
+			return data
+		}
+	}
+	log.Fatalf("no sorted encoding of %T in 1000 attempts", m)
+	return nil
+}
+
+// encodeOne encodes v alone in a fresh stream.
+func encodeOne(v interface{}) []byte {
+	var buf bytes.Buffer
+	must(gob.NewEncoder(&buf).Encode(v))
+	return buf.Bytes()
+}
+
+// mapEntries returns the entries of the top-level map in stream data: the
+// last message, after its type id, the singleton field delta and the count.
+func mapEntries(data []byte) []byte {
+	var last []byte
+	for len(data) > 0 {
+		n, w := gobUint(data)
+		last, data = data[w:w+int(n)], data[w+int(n):]
+	}
+	for i := 0; i < 3; i++ {
+		_, w := gobUint(last)
+		last = last[w:]
+	}
+	return last
+}
+
+// gobUint decodes one gob unsigned integer and returns it with its width.
+func gobUint(b []byte) (uint64, int) {
+	if b[0] < 0x80 {
+		return uint64(b[0]), 1
+	}
+	n := int(-int8(b[0]))
+	var u uint64
+	for _, c := range b[1 : 1+n] {
+		u = u<<8 | uint64(c)
+	}
+	return u, 1 + n
+}
+
 // genStream encodes vals to one stream with one encoder and writes the .gob
 // file and a "stream" sidecar. The sidecar holds what encoding/gob decodes
 // from the stream, rendered by tree, so the Python tests compare pygob with
@@ -510,9 +581,13 @@ func gen(dir, name string, encode func(*gob.Encoder), sidecar interface{}) {
 	var buf bytes.Buffer
 	enc := gob.NewEncoder(&buf)
 	encode(enc)
+	write(dir, name, buf.Bytes(), sidecar)
+}
 
+// write writes a fixture: the gob stream data and its .json sidecar.
+func write(dir, name string, data []byte, sidecar interface{}) {
 	gobPath := filepath.Join(dir, name+".gob")
-	if err := os.WriteFile(gobPath, buf.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(gobPath, data, 0644); err != nil {
 		log.Fatalf("write %s: %v", gobPath, err)
 	}
 

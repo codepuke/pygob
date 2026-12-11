@@ -73,7 +73,7 @@ Non-struct top-level values are wrapped as a singleton struct field (delta=0, va
 ```
 bool=1, int=2, uint=3, float=4, []byte=5, string=6, complex=7, interface=8
 WireType=16, ArrayType=17, CommonType=18, SliceType=19, StructType=20, FieldType=21, fieldTypeSlice=22, MapType=23
-User types start at 65 (Go's firstUserId constant). Go's allocator pre-decrements before assigning, so the first type in a Go process actually receives ID 64; Python uses 65 to match Go's stated constant.
+Go's firstUserId is 64: the first user type a Go process defines gets ID 64, and Go's decoder rejects definitions below it. pygob's encoder starts at 65 (FIRST_USER_ID); any ID from 64 up is valid, so this is harmless.
 ```
 
 ### wireType structure (what type definitions encode)

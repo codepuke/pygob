@@ -45,7 +45,7 @@ def _make_encoder() -> tuple[Encoder, io.BytesIO]:
 
 
 def test_emit_type_definition_assigns_first_user_id():
-    """The first emitted schema gets type ID FIRST_USER_ID (64)."""
+    """The first emitted schema gets type ID FIRST_USER_ID (65)."""
     enc, _ = _make_encoder()
     schema = Schema("Point", X=INT, Y=INT)
     type_id = enc._emit_type_definition(schema)
