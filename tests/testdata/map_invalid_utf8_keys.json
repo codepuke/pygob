@@ -1,0 +1,8 @@
+{
+  "checked_by": "tests/test_strings.py",
+  "type": "custom",
+  "value": {
+    "\"\\xfe\"": 2,
+    "\"\\xff\"": 1
+  }
+}

@@ -542,7 +542,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `bool` | `bool` | `bool` |
 | `float64` | `float` | `float` |
 | `complex128` | `complex` | `complex` |
-| `string` | `str` | `str` |
+| `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
 | `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
@@ -561,7 +561,8 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).
-- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. Such entries share one `dict` key, and the last one decoded wins.
+- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. So do string keys that are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries share one `dict` key, and the last one decoded wins.
+- **Strings that are not UTF-8 are an error by default.** A Go `string` may hold any bytes. Pass `string_errors="surrogateescape"` to `Decoder` or `decode()` to keep them (the encoder writes them back unchanged), or `string_errors="replace"` for U+FFFD.
 - **Map ordering.** Go map iteration order is random, so byte-level comparison of map-containing gob streams is not reliable. Decode and compare values instead.
 - **Arbitrary-precision integers.** Python `int` is unbounded; gob is bounded to 64-bit integers. Values exceeding 64 bits will decode correctly in Python but will not be accepted by a standard Go decoder.
 - **`time.Duration` decodes as `int`.** Go `time.Duration` is a plain `int64` (nanoseconds) on the wire — no BinaryMarshaler, no GobEncoder. When decoding Go-generated gob without a schema, Duration fields arrive as Python `int`. Use `pygob.codecs.duration_to_timedelta()` to convert. For encoding, annotate the schema field with `GOB_DURATION` (or use a `timedelta` annotation in a `@gobstruct` dataclass) and pygob handles the conversion automatically.

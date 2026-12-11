@@ -453,6 +453,20 @@ func run(testName string, data []byte) {
 	case "ping_stream":
 		decodeStream[Ping](data)
 
+	// A map[string]int with its keys quoted by %q, so keys that are not
+	// valid UTF-8 survive JSON (encoding/json would replace their bytes).
+	case "map_string_int_quoted":
+		v, err := decode[map[string]int](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		out := make(map[string]int, len(v))
+		for k, n := range v {
+			out[fmt.Sprintf("%q", k)] = n
+		}
+		writeOK(out)
+
 	// --- Composite map keys, rendered by tree (keys by fmt.Sprint) ---
 	case "map_struct_key":
 		decodeOne[map[Point]int](data)

@@ -61,6 +61,23 @@ _MAX_INTERFACE_NAME = 1024
 # most one chunk of memory beyond the bytes the stream really holds.
 _READ_CHUNK = 1 << 20
 
+#: The values ``Decoder(string_errors=...)`` accepts.
+STRING_ERRORS = ("strict", "replace", "surrogateescape")
+
+
+def _read_string_strict(cur: BufferReader) -> str:
+    """Read a gob string that must be valid UTF-8."""
+    raw = cur.read_raw(cur.read_uint())
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GobDecodeError(
+            f"string is not valid UTF-8 ({exc.reason} at byte {exc.start} of {len(raw)}); "
+            "a Go string may hold any bytes: pass string_errors='surrogateescape' "
+            "(lossless) or 'replace' to the Decoder or decode() to accept it"
+        ) from None
+
+
 # Readers for the predefined scalar types, called with the message cursor.
 _SCALAR_READERS: dict[int, Callable[[BufferReader], Any]] = {
     BOOL: BufferReader.read_bool,
@@ -68,7 +85,7 @@ _SCALAR_READERS: dict[int, Callable[[BufferReader], Any]] = {
     UINT: BufferReader.read_uint,
     FLOAT: BufferReader.read_float,
     BYTES: BufferReader.read_bytes_value,
-    STRING: BufferReader.read_string,
+    STRING: _read_string_strict,
     COMPLEX: BufferReader.read_complex,
 }
 
@@ -94,6 +111,12 @@ class Decoder:
     maps and interfaces each count one level).  A self-referential type lets a
     stream nest once per byte, so a deeper value raises ``GobDecodeError``,
     as does one deeper than Python's recursion limit allows.
+
+    *string_errors* says what to do with a Go string that is not valid UTF-8,
+    which Go allows: ``"strict"`` (the default) raises ``GobDecodeError``;
+    ``"surrogateescape"`` keeps every byte, as Python's ``os.fsdecode`` does,
+    so the string re-encodes to the same bytes; ``"replace"`` puts U+FFFD in
+    place of each invalid sequence, losing the bytes.
     """
 
     def __init__(
@@ -102,8 +125,19 @@ class Decoder:
         *,
         codecs: "dict[str, Codec] | None" = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
+        string_errors: str = "strict",
     ) -> None:
+        if string_errors not in STRING_ERRORS:
+            raise ValueError(
+                f"string_errors must be 'strict', 'replace' or 'surrogateescape', "
+                f"got {string_errors!r}"
+            )
         self._stream = stream
+        self._scalar_readers = dict(_SCALAR_READERS)
+        if string_errors != "strict":
+            self._scalar_readers[STRING] = lambda cur: cur.read_raw(cur.read_uint()).decode(
+                "utf-8", string_errors
+            )
         # Bootstrap type IDs predefined by the gob protocol.  We store None
         # for them because they are handled by the scalar decode paths rather
         # than via WireType objects.
@@ -406,7 +440,7 @@ class Decoder:
 
     def _decode_typed(self, type_id: int, cur: BufferReader) -> Any:
         """Decode one value of *type_id* in place: a field, an element, a map key or value."""
-        read_scalar = _SCALAR_READERS.get(type_id)
+        read_scalar = self._scalar_readers.get(type_id)
         if read_scalar is not None:
             return read_scalar(cur)
         wt = None if type_id == INTERFACE else self._wire_type(type_id)

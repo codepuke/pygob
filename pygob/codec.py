@@ -139,8 +139,16 @@ def decode_bool(buf: _BufType) -> tuple[bool, int]:
 
 
 def encode_string(x: str) -> bytes:
-    """Encode *x* as a gob string (uint length prefix + raw UTF-8 bytes)."""
-    raw = x.encode("utf-8")
+    """Encode *x* as a gob string (uint length prefix + raw UTF-8 bytes).
+
+    Encodes with ``errors="surrogateescape"``, so a string decoded with
+    ``string_errors="surrogateescape"`` from bytes that were not valid UTF-8
+    encodes back to those bytes.
+    """
+    try:
+        raw = x.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError as exc:
+        raise GobEncodeError(f"string cannot be encoded as UTF-8: {exc}") from None
     return encode_uint(len(raw)) + raw
 
 

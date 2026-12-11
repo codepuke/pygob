@@ -101,7 +101,7 @@ fieldType is: {Name string, Id int}
 | bool | `bool` | |
 | float | `float` | |
 | complex | `complex` | |
-| string | `str` | |
+| string | `str` | Strict UTF-8 by default; `string_errors="surrogateescape"` keeps any bytes (the encoder always writes surrogate escapes back as bytes), `"replace"` uses U+FFFD |
 | []byte | `bytes` | |
 | slice | `list` | |
 | array | `list` | Array length not preserved on the value; a `tuple` as a map key |

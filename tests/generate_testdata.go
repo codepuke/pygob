@@ -474,6 +474,14 @@ func main() {
 		Event{At: time.Date(2000, 1, 1, 0, 0, 0, 0, time.FixedZone("", 25*3600))},
 	)
 
+	// --- Strings that are not valid UTF-8 ---
+	// A Go string may hold any bytes. Decoding these keys with replacement
+	// characters would collapse them into one.
+	invalid := map[string]int{"\xff": 1, "\xfe": 2}
+	genMap(dir, "map_invalid_utf8_keys", invalid, M{
+		"type": "custom", "checked_by": "tests/test_strings.py", "value": quotedKeys(invalid),
+	})
+
 	// --- Composite map keys ---
 	// A Python dict key must be hashable: struct keys decode to
 	// FrozenGobStruct, arrays to tuples, marshalers to GobEncoded.
@@ -496,6 +504,16 @@ func main() {
 	})
 
 	fmt.Println("Done generating test data.")
+}
+
+// quotedKeys returns m with each key quoted by %q, so JSON can carry keys
+// that are not valid UTF-8 (encoding/json would replace their bytes).
+func quotedKeys(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[fmt.Sprintf("%q", k)] = v
+	}
+	return out
 }
 
 // genMapKeys writes a fixture holding the map m alone, its entries sorted.

@@ -13,7 +13,7 @@ title: Type Mapping & Limitations
 | `bool` | `bool` | `bool` |
 | `float64` | `float` | `float` |
 | `complex128` | `complex` | `complex` |
-| `string` | `str` | `str` |
+| `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
 | `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
@@ -47,8 +47,9 @@ title: Type Mapping & Limitations
 - **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can
   hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0`
   (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and
-  `uint(1)`, which all decode to the Python `int` 1. Such entries share one
-  `dict` key, and the last one decoded wins. pygob does not raise on this, since
+  `uint(1)`, which all decode to the Python `int` 1. So do string keys that
+  are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries
+  share one `dict` key, and the last one decoded wins. pygob does not raise on this, since
   the data is valid; decode the map's keys yourself if the distinction matters.
 - **Map ordering is not stable.** Go map iteration order is random, so
   byte-level comparison of map-containing streams is meaningless. Compare

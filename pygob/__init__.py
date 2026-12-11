@@ -118,7 +118,12 @@ def encode(
     return buf.getvalue()
 
 
-def decode(data: bytes, *, codecs: "dict | None" = None) -> Any:
+def decode(
+    data: bytes,
+    *,
+    codecs: "dict | None" = None,
+    string_errors: str = "strict",
+) -> Any:
     """Decode a gob value from *data*.
 
     Creates a one-shot :class:`Decoder` backed by a :class:`~io.BytesIO` buffer.
@@ -128,6 +133,9 @@ def decode(data: bytes, *, codecs: "dict | None" = None) -> Any:
             ``encoding/gob`` package).
         codecs: Optional ``dict[str, Codec]`` of built-in or custom codecs
             to install on the decoder (e.g. ``pygob.DEFAULT_CODECS``).
+        string_errors: What to do with a string that is not valid UTF-8:
+            ``"strict"`` (raise), ``"surrogateescape"`` (keep the bytes) or
+            ``"replace"`` (U+FFFD).  See :class:`Decoder`.
 
     Returns:
         The decoded Python value.
@@ -138,5 +146,5 @@ def decode(data: bytes, *, codecs: "dict | None" = None) -> Any:
             unknown.
     """
     buf = BytesIO(data)
-    dec = Decoder(buf, codecs=codecs)
+    dec = Decoder(buf, codecs=codecs, string_errors=string_errors)
     return dec.decode()

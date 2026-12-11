@@ -43,6 +43,28 @@ has one integer type, and inventing a second one for decoded values would make
 every downstream comparison and arithmetic operation surprising. When
 re-encoding, use `UInt` to restore the unsigned encoding.
 
+## Strings that are not UTF-8
+
+A Go `string` may hold any bytes, not only valid UTF-8. By default the decoder
+is strict: such a string raises `GobDecodeError`, and the message names the
+option that accepts it. `string_errors`, on `Decoder` or `decode()`, chooses
+what to do instead:
+
+```python
+import pygob
+
+data = pygob.encode({"\udcff": 1})   # Go: map[string]int{"\xff": 1}
+
+pygob.decode(data, string_errors="surrogateescape")   # {'\udcff': 1}
+pygob.decode(data, string_errors="replace")           # {'\ufffd': 1}
+```
+
+`"surrogateescape"` keeps every byte, as Python's `os.fsdecode` does: each
+byte that is not part of valid UTF-8 becomes a lone surrogate, and the encoder
+always writes those back as the bytes they stand for, so the string round-trips
+exactly. `"replace"` puts U+FFFD in place of each invalid sequence, which reads
+better but loses the bytes, and can make distinct map keys collide.
+
 ## Errors
 
 `decode()` raises `GobDecodeError` for a truncated stream, an unknown type id,
