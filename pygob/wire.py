@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, Union
+
+from pygob.exceptions import GobDecodeError
 
 if TYPE_CHECKING:
-    from pygob.codec import CodecReader
+    from pygob.codec import BufferReader, CodecReader
+
+    Reader = Union[BufferReader, CodecReader]
 
 # ---------------------------------------------------------------------------
 # Bootstrap type IDs — predefined by the gob protocol
@@ -133,123 +137,158 @@ class WireType:
 # Wire type decoding — reads a wireType struct from a CodecReader stream
 # ---------------------------------------------------------------------------
 
+# Gob type IDs are int32 on the wire side of encoding/gob.
+MAX_TYPE_ID = (1 << 31) - 1
 
-def _decode_common_type(reader: "CodecReader") -> CommonType:
-    """Decode a CommonType struct (Name string, Id typeId) from the stream."""
-    ct = CommonType()
+
+def _read_fields(reader: "Reader", what: str, n_fields: int, read_field: Callable[[int], None]) -> None:
+    """Walk the delta-encoded fields of one wire struct, calling *read_field* for each.
+
+    A field number past the struct's last field means the bytes are corrupt:
+    decoding on would read them as the wrong things.
+    """
     field_num = -1
     while True:
         delta = reader.read_uint()
         if delta == 0:
-            break
+            return
         field_num += delta
-        if field_num == 0:
+        if field_num >= n_fields:
+            raise GobDecodeError(
+                f"{what}: field index {field_num} out of range ({n_fields} fields)"
+            )
+        read_field(field_num)
+
+
+def _read_type_ref(reader: "Reader", what: str) -> int:
+    """Read a type ID that names another type; it must be a positive int32."""
+    type_id = reader.read_int()
+    if not 0 < type_id <= MAX_TYPE_ID:
+        raise GobDecodeError(f"{what}: type id {type_id} out of range")
+    return type_id
+
+
+def _decode_common_type(reader: "Reader") -> CommonType:
+    """Decode a CommonType struct (Name string, Id typeId) from the stream."""
+    ct = CommonType()
+
+    def read_field(n: int) -> None:
+        if n == 0:
             ct.name = reader.read_string()
-        elif field_num == 1:
+        else:
             ct.id = reader.read_int()
+            if not 0 <= ct.id <= MAX_TYPE_ID:
+                raise GobDecodeError(f"CommonType: type id {ct.id} out of range")
+
+    _read_fields(reader, "CommonType", 2, read_field)
     return ct
 
 
-def _decode_field_wire_type(reader: "CodecReader") -> FieldWireType:
+def _decode_field_wire_type(reader: "Reader") -> FieldWireType:
     """Decode one FieldWireType struct (Name string, Id typeId) from the stream."""
     ft = FieldWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
+
+    def read_field(n: int) -> None:
+        if n == 0:
             ft.name = reader.read_string()
-        elif field_num == 1:
-            ft.id = reader.read_int()
+        else:
+            ft.id = _read_type_ref(reader, "struct field")
+
+    _read_fields(reader, "fieldType", 2, read_field)
     return ft
 
 
-def _decode_array_wire_type(reader: "CodecReader") -> ArrayWireType:
+def _decode_array_wire_type(reader: "Reader") -> ArrayWireType:
     """Decode an ArrayWireType struct from the stream."""
     awt = ArrayWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
+
+    def read_field(n: int) -> None:
+        if n == 0:
             awt.common = _decode_common_type(reader)
-        elif field_num == 1:
-            awt.elem = reader.read_int()
-        elif field_num == 2:
+        elif n == 1:
+            awt.elem = _read_type_ref(reader, "array element")
+        else:
             awt.len = reader.read_int()
+            if awt.len < 0:
+                raise GobDecodeError(f"arrayType: negative length {awt.len}")
+
+    _read_fields(reader, "arrayType", 3, read_field)
     return awt
 
 
-def _decode_slice_wire_type(reader: "CodecReader") -> SliceWireType:
+def _decode_slice_wire_type(reader: "Reader") -> SliceWireType:
     """Decode a SliceWireType struct from the stream."""
     swt = SliceWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
+
+    def read_field(n: int) -> None:
+        if n == 0:
             swt.common = _decode_common_type(reader)
-        elif field_num == 1:
-            swt.elem = reader.read_int()
+        else:
+            swt.elem = _read_type_ref(reader, "slice element")
+
+    _read_fields(reader, "sliceType", 2, read_field)
     return swt
 
 
-def _decode_struct_wire_type(reader: "CodecReader") -> StructWireType:
+def _decode_struct_wire_type(reader: "Reader") -> StructWireType:
     """Decode a StructWireType struct from the stream."""
     swt = StructWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
+
+    def read_field(n: int) -> None:
+        if n == 0:
             swt.common = _decode_common_type(reader)
-        elif field_num == 1:
+        else:
+            # Grow the list one field at a time: the count comes from the
+            # wire, and every field must still be read from it.
             count = reader.read_uint()
-            swt.fields = [_decode_field_wire_type(reader) for _ in range(count)]
+            fields = []
+            for _ in range(count):
+                fields.append(_decode_field_wire_type(reader))
+            swt.fields = fields
+
+    _read_fields(reader, "structType", 2, read_field)
     return swt
 
 
-def _decode_map_wire_type(reader: "CodecReader") -> MapWireType:
+def _decode_map_wire_type(reader: "Reader") -> MapWireType:
     """Decode a MapWireType struct from the stream."""
     mwt = MapWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
+
+    def read_field(n: int) -> None:
+        if n == 0:
             mwt.common = _decode_common_type(reader)
-        elif field_num == 1:
-            mwt.key = reader.read_int()
-        elif field_num == 2:
-            mwt.elem = reader.read_int()
+        elif n == 1:
+            mwt.key = _read_type_ref(reader, "map key")
+        else:
+            mwt.elem = _read_type_ref(reader, "map element")
+
+    _read_fields(reader, "mapType", 3, read_field)
     return mwt
 
 
-def _decode_gob_encoder_wire_type(reader: "CodecReader") -> GobEncoderWireType:
+def _decode_gob_encoder_wire_type(reader: "Reader") -> GobEncoderWireType:
     """Decode a GobEncoderWireType struct (used for all three marshaler variants)."""
     gt = GobEncoderWireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
-            gt.common = _decode_common_type(reader)
+
+    def read_field(n: int) -> None:
+        gt.common = _decode_common_type(reader)
+
+    _read_fields(reader, "gobEncoderType", 1, read_field)
     return gt
 
 
-def decode_wire_type(reader: "CodecReader") -> WireType:
+_VARIANTS = (
+    ("array_t", _decode_array_wire_type),
+    ("slice_t", _decode_slice_wire_type),
+    ("struct_t", _decode_struct_wire_type),
+    ("map_t", _decode_map_wire_type),
+    ("gob_encoder_t", _decode_gob_encoder_wire_type),
+    ("binary_marshaler_t", _decode_gob_encoder_wire_type),
+    ("text_marshaler_t", _decode_gob_encoder_wire_type),
+)
+
+
+def decode_wire_type(reader: "Reader") -> WireType:
     """Decode a wireType struct value from *reader*.
 
     The reader must be positioned at the start of the wireType struct encoding
@@ -258,26 +297,19 @@ def decode_wire_type(reader: "CodecReader") -> WireType:
     Dispatches on the delta-encoded field number to produce the appropriate
     variant (ArrayWireType, SliceWireType, StructWireType, MapWireType, or
     GobEncoderWireType).
+
+    Raises:
+        GobDecodeError: if the bytes are not a wireType, name a field or type
+            ID out of range, or define no type or more than one.
     """
     wt = WireType()
-    field_num = -1
-    while True:
-        delta = reader.read_uint()
-        if delta == 0:
-            break
-        field_num += delta
-        if field_num == 0:
-            wt.array_t = _decode_array_wire_type(reader)
-        elif field_num == 1:
-            wt.slice_t = _decode_slice_wire_type(reader)
-        elif field_num == 2:
-            wt.struct_t = _decode_struct_wire_type(reader)
-        elif field_num == 3:
-            wt.map_t = _decode_map_wire_type(reader)
-        elif field_num == 4:
-            wt.gob_encoder_t = _decode_gob_encoder_wire_type(reader)
-        elif field_num == 5:
-            wt.binary_marshaler_t = _decode_gob_encoder_wire_type(reader)
-        elif field_num == 6:
-            wt.text_marshaler_t = _decode_gob_encoder_wire_type(reader)
+
+    def read_field(n: int) -> None:
+        attr, decode = _VARIANTS[n]
+        setattr(wt, attr, decode(reader))
+
+    _read_fields(reader, "wireType", len(_VARIANTS), read_field)
+    variants = sum(getattr(wt, attr) is not None for attr, _ in _VARIANTS)
+    if variants != 1:
+        raise GobDecodeError(f"wireType defines {variants} types, want exactly 1")
     return wt

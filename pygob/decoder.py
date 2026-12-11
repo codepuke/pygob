@@ -2,23 +2,14 @@
 
 from __future__ import annotations
 
-from io import BytesIO
+import sys
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 if TYPE_CHECKING:
     from pygob.codecs import Codec
 
-from pygob.codec import (
-    CodecReader,
-    decode_bool,
-    decode_bytes,
-    decode_complex,
-    decode_float,
-    decode_int,
-    decode_string,
-    decode_uint,
-)
-from pygob.exceptions import GobDecodeError
+from pygob.codec import BufferReader
+from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
 from pygob.types import ArrayOf, GobEncoded, GobStruct, MapOf, Schema, SliceOf
 from pygob.wire import (
     ARRAY_TYPE,
@@ -32,6 +23,7 @@ from pygob.wire import (
     INT,
     INTERFACE,
     MAP_TYPE,
+    MAX_TYPE_ID,
     SLICE_TYPE,
     STRING,
     STRUCT_TYPE,
@@ -41,6 +33,34 @@ from pygob.wire import (
     WireType,
     decode_wire_type,
 )
+
+#: Largest message body the decoder accepts, in bytes.  encoding/gob refuses
+#: messages of 1 GiB or more; so does pygob.
+MAX_MESSAGE_SIZE = 1 << 30
+
+#: Default limit on how deeply values may nest (see ``Decoder(max_depth=...)``).
+DEFAULT_MAX_DEPTH = 10_000
+
+# The lowest type ID a stream may define; IDs below it are gob's own.
+_FIRST_DEFINABLE_ID = 64
+
+# encoding/gob rejects interface type names longer than this.
+_MAX_INTERFACE_NAME = 1024
+
+# Message bodies are read in chunks of this size, so a forged length costs at
+# most one chunk of memory beyond the bytes the stream really holds.
+_READ_CHUNK = 1 << 20
+
+# Readers for the predefined scalar types, called with the message cursor.
+_SCALAR_READERS: dict[int, Callable[[BufferReader], Any]] = {
+    BOOL: BufferReader.read_bool,
+    INT: BufferReader.read_int,
+    UINT: BufferReader.read_uint,
+    FLOAT: BufferReader.read_float,
+    BYTES: BufferReader.read_bytes_value,
+    STRING: BufferReader.read_string,
+    COMPLEX: BufferReader.read_complex,
+}
 
 
 class Decoder:
@@ -59,6 +79,11 @@ class Decoder:
         # With built-in codecs for common Go types (time.Time, UUID):
         import pygob
         dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
+
+    *max_depth* bounds how deeply values may nest (structs, slices, arrays,
+    maps and interfaces each count one level).  A self-referential type lets a
+    stream nest once per byte, so a deeper value raises ``GobDecodeError``,
+    as does one deeper than Python's recursion limit allows.
     """
 
     def __init__(
@@ -66,6 +91,7 @@ class Decoder:
         stream: BinaryIO,
         *,
         codecs: "dict[str, Codec] | None" = None,
+        max_depth: int = DEFAULT_MAX_DEPTH,
     ) -> None:
         self._stream = stream
         # Bootstrap type IDs predefined by the gob protocol.  We store None
@@ -96,6 +122,13 @@ class Decoder:
         if codecs:
             for type_name, codec in codecs.items():
                 self._codec_registry[type_name] = codec.decode
+        # Schemas for decoded structs, built once per struct type ID.
+        self._schemas: dict[int, Schema] = {}
+        # The message being decoded.  A value that holds an interface can
+        # continue into later messages, so this is shared, not per message.
+        self._cur = BufferReader()
+        self._max_depth = max_depth
+        self._depth = 0
 
     def register(self, name: str, schema: Any) -> None:
         """Register a concrete type name for interface value decoding.
@@ -122,20 +155,91 @@ class Decoder:
         Args:
             type_name: The Go type name (e.g. ``"time.Time"``).
             decode_fn: A callable ``(bytes) -> Any`` that decodes the marshaled bytes.
+                An exception it raises surfaces as ``GobDecodeError``.
         """
         self._codec_registry[type_name] = decode_fn
 
     def _apply_codec(self, type_name: str, data: bytes) -> Any:
         """Return decoded value for a marshaler type, using a registered codec if available."""
-        if type_name in self._codec_registry:
-            return self._codec_registry[type_name](data)
-        return GobEncoded(type_name, data)
+        decode_fn = self._codec_registry.get(type_name)
+        if decode_fn is None:
+            return GobEncoded(type_name, data)
+        try:
+            return decode_fn(data)
+        except GobError:
+            raise
+        except Exception as exc:
+            raise GobDecodeError(f"codec for {type_name!r} rejected its data: {exc}") from exc
+
+    # -----------------------------------------------------------------------
+    # Message framing
+    # -----------------------------------------------------------------------
+
+    def _read_message_body(self) -> bytes | None:
+        """Read one framed message from the stream and return its body.
+
+        The gob stream format is ``(byteCount message)*``.  Returns ``None``
+        when the stream ends before the first byte of the count: the only
+        place a stream can end cleanly.
+
+        Raises:
+            GobDecodeError: on a malformed or oversized count, or a stream that
+                ends inside the count or the body.
+        """
+        head = self._read_upto(1)
+        if not head:
+            return None
+        b = head[0]
+        if b < 128:
+            count = b
+        else:
+            n = 256 - b
+            if n > 8:
+                raise GobDecodeError(f"invalid message length: byte count {n} exceeds 8")
+            rest = self._read_upto(n)
+            if len(rest) < n:
+                raise GobDecodeError("unexpected EOF inside a message length")
+            count = int.from_bytes(rest, "big")
+        if count == 0:
+            raise GobDecodeError("empty message")
+        if count >= MAX_MESSAGE_SIZE:
+            raise GobDecodeError(
+                f"message length {count} exceeds the limit of {MAX_MESSAGE_SIZE} bytes"
+            )
+        body = self._read_upto(count)
+        if len(body) < count:
+            raise GobDecodeError(
+                f"unexpected EOF: message of {count} bytes ends after {len(body)}"
+            )
+        return body
+
+    def _read_upto(self, n: int) -> bytes:
+        """Read *n* bytes from the stream, or fewer if it ends first.
+
+        Reads in bounded chunks, so memory grows with the bytes that actually
+        arrive rather than with *n*, which comes from the stream.
+        """
+        if n <= _READ_CHUNK:
+            data = self._stream.read(n)
+            if not data or len(data) == n:
+                return data or b""
+            parts = [data]
+            got = len(data)
+        else:
+            parts = []
+            got = 0
+        while got < n:
+            chunk = self._stream.read(min(n - got, _READ_CHUNK))
+            if not chunk:
+                break
+            parts.append(chunk)
+            got += len(chunk)
+        return b"".join(parts)
 
     def _read_message(self) -> tuple[int, bytes]:
-        """Read one framed message from the stream.
+        """Read one framed message and split it into its type ID and payload.
 
-        The gob stream format is ``(byteCount message)*``.  Each message
-        begins with a signed integer type-id:
+        Each message begins with a signed integer type-id:
 
         * Negative type-id → type definition (the actual id is ``-type_id``).
         * Positive type-id → value of that type.
@@ -146,19 +250,15 @@ class Decoder:
             remaining bytes of the message (the wireType or encoded value).
 
         Raises:
+            EndOfStreamError: if the stream has no more messages.
             GobDecodeError: on truncated or malformed input.
         """
-        reader = CodecReader(self._stream)
-        try:
-            byte_count = reader.read_uint()
-        except GobDecodeError as exc:
-            raise GobDecodeError(f"_read_message: failed to read byte count: {exc}") from exc
-
-        raw = reader.read_raw(byte_count)
-
-        type_id, consumed = decode_int(raw)
-        payload = raw[consumed:]
-        return type_id, payload
+        body = self._read_message_body()
+        if body is None:
+            raise EndOfStreamError("end of gob stream")
+        cur = BufferReader(body)
+        type_id = self._read_type_id(cur)
+        return type_id, cur.read_raw(cur.remaining())
 
     def _process_type_definition(self, type_id: int, payload: bytes) -> None:
         """Decode a wireType from *payload* and register it under *type_id*.
@@ -170,11 +270,72 @@ class Decoder:
             payload: The bytes of the wireType struct encoding.
 
         Raises:
-            GobDecodeError: if *payload* cannot be decoded as a wireType.
+            GobDecodeError: if *payload* is not exactly one wireType, or
+                *type_id* is reserved or already defined.
         """
-        reader = CodecReader(BytesIO(payload))
-        wt = decode_wire_type(reader)
-        self._type_registry[type_id] = wt
+        cur = BufferReader(payload)
+        self._define_type(type_id, cur)
+        if cur.remaining():
+            raise GobDecodeError("extra data in message after type definition")
+
+    @staticmethod
+    def _read_type_id(cur: BufferReader) -> int:
+        """Read a signed type ID: negative for a definition, otherwise a value's type."""
+        type_id = cur.read_int()
+        if not -MAX_TYPE_ID <= type_id <= MAX_TYPE_ID:
+            raise GobDecodeError(f"type id {type_id} out of range")
+        return type_id
+
+    def _define_type(self, type_id: int, cur: BufferReader) -> None:
+        """Decode the wireType at *cur* and register it under *type_id*."""
+        if type_id < _FIRST_DEFINABLE_ID:
+            raise GobDecodeError(f"type definition for reserved type id {type_id}")
+        if type_id in self._type_registry:
+            raise GobDecodeError(f"duplicate definition of type id {type_id}")
+        self._type_registry[type_id] = decode_wire_type(cur)
+
+    def _decode_type_sequence(self, cur: BufferReader, *, in_interface: bool) -> int:
+        """Read the type definitions ahead of a value; return the value's type ID.
+
+        This is gob's TypeSequence.  When the current message runs out, the
+        sequence continues in the next one: the encoder ends a top-level
+        message after each type definition it sends, so the definitions an
+        interface value needs arrive as messages of their own and the value
+        resumes in a continuation message.  Inside another interface's value
+        the definitions are written inline instead, each followed by the
+        length prefix of the next chunk of that value, which is skipped.
+
+        Raises:
+            EndOfStreamError: at the start of a top-level value, if the stream
+                has ended cleanly.
+            GobDecodeError: if the stream ends anywhere else, or a definition
+                is malformed.
+        """
+        first = True
+        while True:
+            if not cur.remaining():
+                body = self._read_message_body()
+                if body is None:
+                    if first and not in_interface:
+                        raise EndOfStreamError("end of gob stream")
+                    raise GobDecodeError(
+                        "unexpected EOF: the stream ends before the value its "
+                        "type definitions announce"
+                    )
+                cur.reset(body)
+            type_id = self._read_type_id(cur)
+            if type_id >= 0:
+                return type_id
+            self._define_type(-type_id, cur)
+            if cur.remaining():
+                if not in_interface:
+                    raise GobDecodeError("extra data in message after type definition")
+                cur.read_uint()  # length of the next chunk; it carries no information
+            first = False
+
+    # -----------------------------------------------------------------------
+    # Values
+    # -----------------------------------------------------------------------
 
     def decode(self) -> Any:
         """Decode the next value from the stream.
@@ -183,233 +344,174 @@ class Decoder:
         any interleaved type definitions.  Returns the decoded Python value.
 
         Raises:
-            GobDecodeError: if the stream is malformed or a type is unknown.
+            EndOfStreamError: if the stream ended cleanly, where the next
+                value would have begun.  It is a ``GobDecodeError`` subclass.
+            GobDecodeError: if the stream is truncated or malformed, a type is
+                unknown, or the value nests too deeply.
         """
-        while True:
-            type_id, payload = self._read_message()
-            if type_id < 0:
-                self._process_type_definition(-type_id, payload)
-            else:
-                return self._decode_value(type_id, payload)
+        # Like encoding/gob, drop whatever a failed decode left unread.
+        self._cur.reset(b"")
+        self._depth = 0
+        try:
+            type_id = self._decode_type_sequence(self._cur, in_interface=False)
+            return self._decode_value(type_id, self._cur)
+        except RecursionError:
+            raise GobDecodeError(
+                "value nests deeper than Python's recursion limit "
+                f"({sys.getrecursionlimit()}) allows"
+            ) from None
 
-    def _decode_value(self, type_id: int, payload: bytes) -> Any:
-        """Dispatch value decoding based on *type_id*.
+    def _decode_value(self, type_id: int, cur: BufferReader) -> Any:
+        """Decode a value as it follows its type ID in a message.
 
-        Args:
-            type_id: Positive integer identifying the gob type.
-            payload: Raw bytes of the encoded value (including any wrapper).
-
-        Raises:
-            GobDecodeError: for unknown or unsupported type IDs.
+        That is how a top-level value and an interface's concrete value are
+        both sent: a struct as its fields, anything else as a single field
+        with delta 0 (the singleton marker).
         """
-        if type_id == BOOL:
-            return self._unwrap_scalar(payload, decode_bool)
-        if type_id == INT:
-            return self._unwrap_scalar(payload, decode_int)
-        if type_id == UINT:
-            return self._unwrap_scalar(payload, decode_uint)
-        if type_id == FLOAT:
-            return self._unwrap_scalar(payload, decode_float)
-        if type_id == BYTES:
-            return self._unwrap_scalar(payload, decode_bytes)
-        if type_id == STRING:
-            return self._unwrap_scalar(payload, decode_string)
-        if type_id == COMPLEX:
-            return self._unwrap_scalar(payload, decode_complex)
+        if type_id not in _SCALAR_READERS and type_id != INTERFACE:
+            if self._wire_type(type_id).struct_t is not None:
+                return self._decode_typed(type_id, cur)
+        if cur.read_uint() != 0:
+            raise GobDecodeError(
+                f"value of type_id {type_id} is missing its 0x00 singleton marker"
+            )
+        return self._decode_typed(type_id, cur)
 
+    def _wire_type(self, type_id: int) -> WireType:
+        """Return the definition of user type *type_id*."""
         wt = self._type_registry.get(type_id)
         if wt is None:
             raise GobDecodeError(f"unknown type_id {type_id}")
-        if wt.struct_t is not None:
-            reader = CodecReader(BytesIO(payload))
-            return self._decode_struct_from_reader(wt.struct_t, reader)
-        # Slices, arrays, and maps are singleton-wrapped like scalars.
-        if not payload or payload[0] != 0x00:
-            raise GobDecodeError(
-                f"collection payload for type_id {type_id} missing 0x00 singleton marker"
-            )
-        reader = CodecReader(BytesIO(payload[1:]))
-        if wt.slice_t is not None:
-            return self._decode_list_from_reader(wt.slice_t.elem, reader)
-        if wt.array_t is not None:
-            return self._decode_list_from_reader(wt.array_t.elem, reader)
-        if wt.map_t is not None:
-            return self._decode_map_from_reader(wt.map_t.key, wt.map_t.elem, reader)
-        if (
+        return wt
+
+    def _decode_typed(self, type_id: int, cur: BufferReader) -> Any:
+        """Decode one value of *type_id* in place: a field, an element, a map key or value."""
+        read_scalar = _SCALAR_READERS.get(type_id)
+        if read_scalar is not None:
+            return read_scalar(cur)
+        wt = None if type_id == INTERFACE else self._wire_type(type_id)
+        if wt is not None and (
             wt.gob_encoder_t is not None
             or wt.binary_marshaler_t is not None
             or wt.text_marshaler_t is not None
         ):
-            length = reader.read_uint()
-            data = reader.read_raw(length)
-            return self._apply_codec(wt.common.name, data)
-        raise GobDecodeError(f"unsupported wire type for type_id {type_id}")
+            return self._apply_codec(wt.common.name, cur.read_bytes_value())
 
-    def _decode_struct_from_reader(self, struct_t: StructWireType, reader: CodecReader) -> GobStruct:
-        """Decode a struct value from *reader*, building a GobStruct.
+        if self._depth >= self._max_depth:
+            raise GobDecodeError(f"value nests deeper than max_depth ({self._max_depth})")
+        self._depth += 1
+        try:
+            if wt is None:
+                return self._decode_interface(cur)
+            if wt.struct_t is not None:
+                return self._decode_struct(type_id, wt.struct_t, cur)
+            if wt.slice_t is not None:
+                return self._decode_list(wt.slice_t.elem, cur.read_uint(), cur)
+            if wt.array_t is not None:
+                count = cur.read_uint()
+                if count != wt.array_t.len:
+                    raise GobDecodeError(
+                        f"array of type_id {type_id} has {count} elements, "
+                        f"its type says {wt.array_t.len}"
+                    )
+                return self._decode_list(wt.array_t.elem, count, cur)
+            assert wt.map_t is not None  # decode_wire_type guarantees one variant
+            return self._decode_map(wt.map_t.key, wt.map_t.elem, cur)
+        finally:
+            self._depth -= 1
+
+    def _decode_struct(self, type_id: int, struct_t: StructWireType, cur: BufferReader) -> GobStruct:
+        """Decode a struct value, building a GobStruct.
 
         Reads delta-encoded field numbers until a zero delta terminates the
         struct.  Fields not present in the stream get Python zero values.
-
-        Args:
-            struct_t: The StructWireType describing this struct's fields.
-            reader: A CodecReader positioned at the start of the struct encoding.
-
-        Returns:
-            A GobStruct with all fields populated.
         """
-        # Pre-populate all fields with zero values (handles omitted zero fields)
-        fields: dict[str, Any] = {
-            f.name: self._zero_value_for(f.id) for f in struct_t.fields
-        }
-
+        fields = struct_t.fields
+        values: dict[str, Any] = {f.name: self._zero_value_for(f.id) for f in fields}
         field_num = -1
-        while True:
-            try:
-                delta = reader.read_uint()
-            except GobDecodeError:
-                # EOF before explicit delta=0 terminator: happens when an
-                # interface field's inline type def consumes the last bytes of
-                # the payload.  Treat as struct terminator.
-                break
+        # Like encoding/gob, take the end of the message as the end of the
+        # struct; every encoder writes the 0 terminator anyway.
+        while cur.remaining():
+            delta = cur.read_uint()
             if delta == 0:
                 break
             field_num += delta
-            if field_num >= len(struct_t.fields):
+            if field_num >= len(fields):
                 raise GobDecodeError(
                     f"field index {field_num} out of range for struct "
-                    f"{struct_t.common.name!r} ({len(struct_t.fields)} fields)"
+                    f"{struct_t.common.name!r} ({len(fields)} fields)"
                 )
-            field_wt = struct_t.fields[field_num]
-            fields[field_wt.name] = self._decode_field_from_reader(field_wt.id, reader)
+            field = fields[field_num]
+            values[field.name] = self._decode_typed(field.id, cur)
+        result = GobStruct(struct_t.common.name, self._struct_schema(type_id, struct_t))
+        result._fields.update(values)  # field names come from the stream: no kwargs
+        return result
 
-        schema = self._build_schema_from_struct(struct_t)
-        return GobStruct(struct_t.common.name, schema, **fields)
+    def _decode_interface(self, cur: BufferReader) -> Any:
+        """Decode an interface value in place.
 
-    def _decode_field_from_reader(self, type_id: int, reader: CodecReader) -> Any:
-        """Decode a single field value of *type_id* directly from *reader*.
+        On the wire: the concrete type's registered name (empty for a nil
+        interface), the type definitions it needs that the stream has not
+        sent (see :meth:`_decode_type_sequence`), the concrete type ID, the
+        value's byte count, then the value itself.
 
-        Args:
-            type_id: The gob type ID for this field.
-            reader: A CodecReader positioned at the field's encoded bytes.
-
-        Raises:
-            GobDecodeError: for unknown or unsupported type IDs.
-        """
-        if type_id == BOOL:
-            return reader.read_bool()
-        if type_id == INT:
-            return reader.read_int()
-        if type_id == UINT:
-            return reader.read_uint()
-        if type_id == FLOAT:
-            return reader.read_float()
-        if type_id == BYTES:
-            return reader.read_bytes_value()
-        if type_id == STRING:
-            return reader.read_string()
-        if type_id == COMPLEX:
-            return reader.read_complex()
-        if type_id == INTERFACE:
-            return self._decode_interface_from_reader(reader)
-
-        wt = self._type_registry.get(type_id)
-        if wt is None:
-            raise GobDecodeError(f"unknown field type_id {type_id}")
-        if wt.struct_t is not None:
-            return self._decode_struct_from_reader(wt.struct_t, reader)
-        if wt.slice_t is not None:
-            return self._decode_list_from_reader(wt.slice_t.elem, reader)
-        if wt.array_t is not None:
-            return self._decode_list_from_reader(wt.array_t.elem, reader)
-        if wt.map_t is not None:
-            return self._decode_map_from_reader(wt.map_t.key, wt.map_t.elem, reader)
-        if (
-            wt.gob_encoder_t is not None
-            or wt.binary_marshaler_t is not None
-            or wt.text_marshaler_t is not None
-        ):
-            length = reader.read_uint()
-            data = reader.read_raw(length)
-            return self._apply_codec(wt.common.name, data)
-        raise GobDecodeError(f"unsupported field wire type for type_id {type_id}")
-
-    def _decode_interface_from_reader(self, reader: CodecReader) -> Any:
-        """Decode an interface value whose field encoding starts at *reader*.
-
-        Go gob encodes a non-nil interface field as:
-        1. Type name string (empty string → nil interface).
-        2. Zero or more inline type-definition bytes embedded directly in the
-           current struct payload — each is a signed type-id (negative) followed
-           by the wireType bytes, with no outer byte-count framing.
-        3. The concrete *value* comes as a separate message on the outer stream,
-           read via :meth:`decode`.
-
-        The concrete value message payload uses a byte-count wrapper:
-        ``uint_N  struct_bytes(N)`` (with a trailing 0x00 which is ignored).
-
-        Args:
-            reader: CodecReader positioned at the start of the interface field
-                    (i.e. just after the field's delta byte in the outer struct).
+        The byte count is advisory: when the value holds an interface of its
+        own whose type is new, that type's definition splits the value into
+        chunks and the count covers only the first.  So the value is decoded
+        in place on the shared cursor, as encoding/gob does, and the cursor
+        may finish in a later message than it started in.
 
         Returns:
             The decoded concrete Python value, or ``None`` for a nil interface.
         """
-        type_name = reader.read_string()
-        if not type_name:
+        name_len = cur.read_uint()
+        if name_len == 0:
             return None
-
-        # Consume inline type definitions embedded in the current payload.
-        # Each def is: signed_type_id (negative) + wireType bytes.
-        # We stop when the reader is exhausted (EOF).
-        while True:
-            try:
-                raw_id = reader.read_int()
-            except GobDecodeError:
-                break  # EOF — all inline type defs consumed
-            if raw_id == 0:
-                break
-            if raw_id < 0:
-                actual_id = -raw_id
-                wt = decode_wire_type(reader)
-                self._type_registry[actual_id] = wt
-
-        # The concrete value arrives as the next value message in the outer stream.
-        while True:
-            type_id, payload = self._read_message()
-            if type_id < 0:
-                self._process_type_definition(-type_id, payload)
-            else:
-                return self._decode_interface_concrete_value(type_id, payload)
-
-    def _decode_interface_concrete_value(self, type_id: int, payload: bytes) -> Any:
-        """Decode the concrete value payload of an interface value message.
-
-        Interface concrete value messages have a byte-count-wrapped payload:
-        ``uint_N  struct_bytes(N)`` optionally followed by a trailing 0x00.
-        This differs from regular top-level struct messages.
-
-        Args:
-            type_id: The gob type ID of the concrete type.
-            payload: The raw payload bytes from the value message.
-
-        Returns:
-            The decoded Python value.
-        """
-        wt = self._type_registry.get(type_id)
-        if wt is None:
+        if name_len > _MAX_INTERFACE_NAME:
             raise GobDecodeError(
-                f"unknown type_id {type_id} for interface concrete value"
+                f"interface type name of {name_len} bytes exceeds {_MAX_INTERFACE_NAME}"
             )
-        if wt.struct_t is not None:
-            reader = CodecReader(BytesIO(payload))
-            byte_count = reader.read_uint()
-            struct_bytes = reader.read_raw(byte_count)
-            return self._decode_struct_from_reader(
-                wt.struct_t, CodecReader(BytesIO(struct_bytes))
-            )
-        # For non-struct concrete types, fall back to standard decoding.
-        return self._decode_value(type_id, payload)
+        cur.read_raw(name_len)  # the registered Go name; the value carries its own type
+        concrete_id = self._decode_type_sequence(cur, in_interface=True)
+        cur.read_uint()  # the value's byte count, ignored as explained above
+        return self._decode_value(concrete_id, cur)
+
+    def _decode_list(self, elem_type_id: int, count: int, cur: BufferReader) -> list:
+        """Decode *count* elements of *elem_type_id* into a list.
+
+        The list grows as elements arrive, because *count* comes from the
+        stream.  No element begins at the end of a message, so running out
+        there means the count is wrong.
+        """
+        result: list = []
+        append = result.append
+        for _ in range(count):
+            if not cur.remaining():
+                raise GobDecodeError(
+                    f"unexpected end of message: {count} elements announced, "
+                    f"{len(result)} present"
+                )
+            append(self._decode_typed(elem_type_id, cur))
+        return result
+
+    def _decode_map(self, key_type_id: int, elem_type_id: int, cur: BufferReader) -> dict:
+        """Decode a map: a uint count, then that many (key, value) pairs."""
+        count = cur.read_uint()
+        result: dict = {}
+        for i in range(count):
+            if not cur.remaining():
+                raise GobDecodeError(
+                    f"unexpected end of message: {count} map entries announced, {i} present"
+                )
+            key = self._decode_typed(key_type_id, cur)
+            value = self._decode_typed(elem_type_id, cur)
+            try:
+                result[key] = value
+            except TypeError:
+                raise GobDecodeError(
+                    f"map key of type {type(key).__name__} is not hashable in Python"
+                ) from None
+        return result
 
     def _zero_value_for(self, type_id: int) -> Any:
         """Return the Python zero value corresponding to a gob type ID.
@@ -441,107 +543,59 @@ class Decoder:
         # For user-defined struct types (and unknown types), use None as placeholder.
         return None
 
-    def _decode_list_from_reader(self, elem_type_id: int, reader: CodecReader) -> list:
-        """Decode a slice or array value from *reader*.
+    # -----------------------------------------------------------------------
+    # Schemas
+    # -----------------------------------------------------------------------
 
-        Reads a uint count, then decodes *count* elements of *elem_type_id*.
+    def _struct_schema(self, type_id: int, struct_t: StructWireType) -> Schema:
+        """Return the Schema for struct type *type_id*, building it on first use.
 
-        Args:
-            elem_type_id: The gob type ID of each element.
-            reader: A CodecReader positioned at the start of the collection encoding.
-
-        Returns:
-            A Python list of decoded elements.
+        The schema is cached before its fields are filled in, so a recursive
+        type (``type Node struct { Next *Node }``) gets a schema that refers
+        to itself rather than recursing forever.
         """
-        count = reader.read_uint()
-        return [self._decode_field_from_reader(elem_type_id, reader) for _ in range(count)]
+        schema = self._schemas.get(type_id)
+        if schema is None:
+            schema = Schema(struct_t.common.name)
+            self._schemas[type_id] = schema
+            for f in struct_t.fields:
+                schema.fields[f.name] = self._schema_for_type_id(f.id, set())
+        return schema
 
-    def _decode_map_from_reader(
-        self, key_type_id: int, elem_type_id: int, reader: CodecReader
-    ) -> dict:
-        """Decode a map value from *reader*.
-
-        Reads a uint count, then decodes *count* (key, value) pairs.
-
-        Args:
-            key_type_id: The gob type ID of each key.
-            elem_type_id: The gob type ID of each value.
-            reader: A CodecReader positioned at the start of the map encoding.
-
-        Returns:
-            A Python dict of decoded key-value pairs.
-        """
-        count = reader.read_uint()
-        result: dict = {}
-        for _ in range(count):
-            key = self._decode_field_from_reader(key_type_id, reader)
-            value = self._decode_field_from_reader(elem_type_id, reader)
-            result[key] = value
-        return result
-
-    def _build_schema_from_struct(self, struct_t: StructWireType) -> Schema:
-        """Build a Schema from a StructWireType for use in a GobStruct.
-
-        Args:
-            struct_t: The wire type to convert.
-
-        Returns:
-            A Schema capturing the struct's name and field type descriptors.
-        """
-        field_types: dict[str, Any] = {}
-        for f in struct_t.fields:
-            field_types[f.name] = self._schema_for_type_id(f.id)
-        return Schema(struct_t.common.name, **field_types)
-
-    def _schema_for_type_id(self, type_id: int) -> Any:
+    def _schema_for_type_id(self, type_id: int, pending: set[int]) -> Any:
         """Return a field type descriptor for *type_id*.
 
         Returns bootstrap type IDs for primitives, a ``Schema`` for struct
         types, and collection descriptors (``SliceOf``, ``MapOf``,
         ``ArrayOf``) for collection types.  This ensures that round-tripped
         ``GobStruct`` values carry fully self-describing schemas.
+
+        *pending* holds the collection types being described; a collection
+        that contains itself with no struct in between (``type S []S``) is
+        described by its bare type ID where it recurs.
         """
         if type_id in (BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX):
             return type_id
         wt = self._type_registry.get(type_id)
-        if wt is not None:
-            if wt.struct_t is not None:
-                return self._build_schema_from_struct(wt.struct_t)
+        if wt is None:
+            return type_id
+        if wt.struct_t is not None:
+            return self._struct_schema(type_id, wt.struct_t)
+        if type_id in pending:
+            return type_id
+        pending.add(type_id)
+        try:
             if wt.slice_t is not None:
-                return SliceOf(self._schema_for_type_id(wt.slice_t.elem))
+                return SliceOf(self._schema_for_type_id(wt.slice_t.elem, pending))
             if wt.array_t is not None:
                 return ArrayOf(
-                    self._schema_for_type_id(wt.array_t.elem), wt.array_t.len
+                    self._schema_for_type_id(wt.array_t.elem, pending), wt.array_t.len
                 )
             if wt.map_t is not None:
                 return MapOf(
-                    self._schema_for_type_id(wt.map_t.key),
-                    self._schema_for_type_id(wt.map_t.elem),
+                    self._schema_for_type_id(wt.map_t.key, pending),
+                    self._schema_for_type_id(wt.map_t.elem, pending),
                 )
+        finally:
+            pending.discard(type_id)
         return type_id
-
-    @staticmethod
-    def _unwrap_scalar(payload: bytes, decode_fn) -> Any:
-        """Decode a singleton-wrapped scalar from *payload*.
-
-        Non-struct top-level values are wrapped: the first byte is ``0x00``
-        (the singleton field marker), followed by the encoded value bytes.
-        There is no explicit struct terminator — message framing via the outer
-        byte-count field handles stream boundaries.
-
-        Args:
-            payload: Bytes starting with the ``0x00`` singleton marker.
-            decode_fn: One of the ``decode_*`` functions from ``pygob.codec``.
-
-        Returns:
-            The decoded Python scalar.
-
-        Raises:
-            GobDecodeError: if the leading singleton marker is missing.
-        """
-        if not payload or payload[0] != 0x00:
-            raise GobDecodeError(
-                "scalar payload missing leading 0x00 singleton marker"
-            )
-        value, _ = decode_fn(payload[1:])
-        return value

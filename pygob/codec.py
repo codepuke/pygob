@@ -11,6 +11,7 @@ from pygob.exceptions import GobDecodeError, GobEncodeError
 _BufType = Union[bytes, bytearray, BytesIO]
 
 
+
 def encode_uint(x: int) -> bytes:
     """Encode x as a gob unsigned integer.
 
@@ -154,7 +155,15 @@ def decode_string(buf: _BufType) -> tuple[str, int]:
     raw = buf.read(length)
     if len(raw) < length:
         raise GobDecodeError("decode_string: truncated stream")
-    return raw.decode("utf-8"), n + length
+    return _utf8(raw, "decode_string"), n + length
+
+
+def _utf8(raw: bytes, what: str) -> str:
+    """Decode *raw* as UTF-8, raising GobDecodeError rather than UnicodeDecodeError."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GobDecodeError(f"{what}: invalid UTF-8: {exc}") from exc
 
 
 def encode_bytes(x: bytes) -> bytes:
@@ -223,6 +232,91 @@ class CodecReader:
         if len(data) < n:
             raise GobDecodeError(f"read_raw: expected {n} bytes, got {len(data)}")
         return data
+
+
+class BufferReader:
+    """Reads gob primitives from one in-memory message at an explicit position.
+
+    It offers the same ``read_*`` methods as :class:`CodecReader`, and two
+    more the decoder needs: :meth:`remaining`, because a gob value may end
+    exactly where its message does, and :meth:`reset`, because a value can
+    continue in the next message (an interface value whose concrete type the
+    stream had not yet defined).  Every length read from the message is
+    checked against the bytes left in it before anything is sliced.
+    """
+
+    __slots__ = ("_buf", "_pos")
+
+    def __init__(self, data: bytes = b"") -> None:
+        self._buf = data
+        self._pos = 0
+
+    def reset(self, data: bytes) -> None:
+        """Replace the buffer with *data* and read from its start."""
+        self._buf = data
+        self._pos = 0
+
+    def remaining(self) -> int:
+        """Return the number of unread bytes in the buffer."""
+        return len(self._buf) - self._pos
+
+    def read_uint(self) -> int:
+        """Read and return one gob unsigned integer."""
+        buf = self._buf
+        pos = self._pos
+        if pos >= len(buf):
+            raise GobDecodeError("unexpected end of message reading a uint")
+        b = buf[pos]
+        if b < 128:
+            self._pos = pos + 1
+            return b
+        end = pos + 1 + (256 - b)
+        if end > len(buf):
+            raise GobDecodeError("unexpected end of message inside a uint")
+        self._pos = end
+        return int.from_bytes(buf[pos + 1 : end], "big")
+
+    def read_int(self) -> int:
+        """Read and return one gob signed integer."""
+        u = self.read_uint()
+        return ~(u >> 1) if u & 1 else u >> 1
+
+    def read_float(self) -> float:
+        """Read and return one gob float64."""
+        # The uint is the IEEE 754 bit pattern with its bytes reversed, so its
+        # big-endian bytes are the float's little-endian bytes.
+        u = self.read_uint()
+        if u >> 64:
+            raise GobDecodeError("float wider than 64 bits")
+        (x,) = struct.unpack("<d", u.to_bytes(8, "big"))
+        return x
+
+    def read_complex(self) -> complex:
+        """Read and return one gob complex128."""
+        real = self.read_float()
+        return complex(real, self.read_float())
+
+    def read_bool(self) -> bool:
+        """Read and return one gob bool."""
+        return self.read_uint() != 0
+
+    def read_string(self) -> str:
+        """Read and return one gob string."""
+        return _utf8(self.read_raw(self.read_uint()), "string")
+
+    def read_bytes_value(self) -> bytes:
+        """Read and return one gob []byte."""
+        return self.read_raw(self.read_uint())
+
+    def read_raw(self, n: int) -> bytes:
+        """Read exactly *n* raw bytes, failing if the message holds fewer."""
+        pos = self._pos
+        if n > len(self._buf) - pos:
+            raise GobDecodeError(
+                f"unexpected end of message: need {n} bytes, {len(self._buf) - pos} remain"
+            )
+        self._pos = pos + n
+        return bytes(self._buf[pos : pos + n])
 
 
 class CodecWriter:

@@ -275,11 +275,8 @@ class Encoder:
 
         if isinstance(value, GobStruct) and schema is None:
             type_id = self._emit_type_definition(value.gob_schema)
-            deferred: list = []
-            payload = self._encode_struct_payload(value, value.gob_schema, _deferred=deferred)
+            payload = self._encode_struct_payload(value, value.gob_schema)
             self._emit_value(type_id, payload)
-            for defer_type_id, defer_payload in deferred:
-                self._emit_value(defer_type_id, defer_payload)
             return
 
         # @gobstruct dataclass: schema is stored on the class as __gob_schema__
@@ -287,11 +284,8 @@ class Encoder:
             cls_schema = getattr(type(value), "__gob_schema__", None)
             if cls_schema is not None:
                 type_id = self._emit_type_definition(cls_schema)
-                deferred = []
-                payload = self._encode_struct_payload(value, cls_schema, _deferred=deferred)
+                payload = self._encode_struct_payload(value, cls_schema)
                 self._emit_value(type_id, payload)
-                for defer_type_id, defer_payload in deferred:
-                    self._emit_value(defer_type_id, defer_payload)
                 return
 
         if schema is not None:
@@ -300,11 +294,8 @@ class Encoder:
                     f"struct encoding requires a dict or GobStruct, got {type(value).__name__!r}"
                 )
             type_id = self._emit_type_definition(schema)
-            deferred = []
-            payload = self._encode_struct_payload(value, schema, _deferred=deferred)
+            payload = self._encode_struct_payload(value, schema)
             self._emit_value(type_id, payload)
-            for defer_type_id, defer_payload in deferred:
-                self._emit_value(defer_type_id, defer_payload)
             return
 
         # bool must be checked before int (bool is a subclass of int).
@@ -459,6 +450,8 @@ class Encoder:
                 result += self._encode_field_value(k, field_desc.key_type)
                 result += self._encode_field_value(v, field_desc.val_type)
             return result
+        if field_desc == INTERFACE:
+            return self._encode_interface_field(value)
         if field_desc == BOOL:
             if not isinstance(value, (bool, int)):
                 raise GobEncodeError(
@@ -515,24 +508,15 @@ class Encoder:
             return self._encode_field_value(wire_value, field_desc.wire_type)
         raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
 
-    def _encode_struct_payload(
-        self, value: Any, schema: Schema, *, _deferred: list | None = None
-    ) -> bytes:
+    def _encode_struct_payload(self, value: Any, schema: Schema) -> bytes:
         """Encode a struct value as a delta-encoded field sequence.
 
         Fields with zero values are omitted.  The sequence is terminated with
         a single ``0x00`` byte per the gob struct encoding protocol.
 
-        When a field has type ``INTERFACE``, the concrete value is encoded
-        inline (type name + wireType bytes) and a deferred concrete-value
-        message is appended to *_deferred* for the caller to emit afterwards.
-
         Args:
             value: A dict, ``GobStruct``, or ``@gobstruct`` dataclass.
             schema: The Schema describing the struct's fields and types.
-            _deferred: Optional list that receives ``(type_id, payload)``
-                tuples for interface concrete-value messages that must be
-                emitted as separate framed messages after the struct.
 
         Returns:
             The encoded struct bytes including the terminal ``0x00``.
@@ -545,41 +529,41 @@ class Encoder:
                 continue
             delta = field_index - prev_field
             result += encode_uint(delta)
-            if field_desc == INTERFACE:
-                if _deferred is None:
-                    raise GobEncodeError(
-                        "encoding a struct with interface fields requires "
-                        "_deferred list; call encode() instead of _encode_struct_payload() directly"
-                    )
-                result += self._encode_interface_field(field_value, _deferred)
-            else:
-                result += self._encode_field_value(field_value, field_desc)
+            result += self._encode_field_value(field_value, field_desc)
             prev_field = field_index
         result += encode_uint(0)  # struct terminator
         return result
 
-    def _encode_interface_field(self, value: Any, deferred: list) -> bytes:
-        """Encode a non-nil interface field value inline.
+    def _encode_interface_field(self, value: Any) -> bytes:
+        """Encode one interface value: a struct field, element, or map entry typed ``interface{}``.
 
-        Writes the concrete Go type name string, an inline wireType definition
-        for the concrete type, and a terminator into the enclosing struct
-        payload.  Appends ``(type_id, concrete_payload)`` to *deferred* so
-        the caller can emit the concrete-value message as a separate framed
-        message after the struct.
+        On the wire an interface value is the concrete type's registered Go
+        name, the definitions of any types the receiver has not seen, the
+        concrete type ID, and the value prefixed by its byte count.
+
+        This method sends the concrete type's definition (and those of the
+        types inside it) as type-definition messages of their own, through
+        :meth:`_emit_type_definition`.  They reach the stream ahead of the
+        message carrying this value, which is written only once the whole
+        value is encoded, so the value itself never carries a definition,
+        however deeply interfaces nest, and its byte count is exact.  Go's
+        decoder reads any number of definitions before a value.
 
         Args:
-            value: The concrete value — a ``GobStruct`` or ``@gobstruct``
-                dataclass.  Must have been registered with :meth:`register`.
-            deferred: List that receives ``(type_id, payload)`` tuples for
-                deferred concrete-value messages.
+            value: ``None`` for a nil interface, or the concrete value: a
+                ``GobStruct`` or ``@gobstruct`` dataclass whose type has been
+                registered with :meth:`register` (or decorated, which
+                registers it).
 
         Returns:
-            The inline interface field bytes to embed in the struct payload.
+            The interface value's bytes.
 
         Raises:
             GobEncodeError: if the value's type is not registered or
                 unsupported.
         """
+        if value is None:
+            return encode_uint(0)  # nil interface: an empty type name
         if isinstance(value, GobStruct):
             short_name = value.gob_type
             schema = value.gob_schema
@@ -614,36 +598,14 @@ class Encoder:
         else:
             go_name, _ = self._interface_registry[short_name]
 
-        # Assign type_id for the concrete type WITHOUT writing a type-def message.
-        # Interface concrete types are defined inline, not as separate messages.
-        if schema.name not in self._schema_registry:
-            self._schema_registry[schema.name] = self._next_id
-            self._next_id += 1
-        concrete_type_id = self._schema_registry[schema.name]
-
-        # Build inline wireType bytes for the concrete struct type.
-        wire_bytes = self._encode_struct_wire_type(schema, concrete_type_id)
-
-        # Interface field inline encoding:
-        #   encode_string(go_name) + encode_int(-concrete_type_id) + wire_bytes
-        # The enclosing struct's terminator 0x00 also terminates the inline type
-        # defs loop in Go's decoder, so no separate terminator is emitted here.
-        iface_bytes = (
+        concrete_type_id = self._emit_type_definition(schema)
+        body = self._encode_struct_payload(value, schema)
+        return (
             encode_string(go_name)
-            + encode_int(-concrete_type_id)
-            + wire_bytes
+            + encode_int(concrete_type_id)
+            + encode_uint(len(body))
+            + body
         )
-
-        # Build the byte-count-wrapped struct payload for the concrete value.
-        # Go's gob decoder expects: uint(N) + struct_bytes(N) + trailing 0x00.
-        inner_deferred: list = []
-        struct_bytes = self._encode_struct_payload(value, schema, _deferred=inner_deferred)
-        concrete_payload = encode_uint(len(struct_bytes)) + struct_bytes + b"\x00"
-
-        deferred.append((concrete_type_id, concrete_payload))
-        deferred.extend(inner_deferred)
-
-        return iface_bytes
 
     # -----------------------------------------------------------------------
     # Collection type helpers

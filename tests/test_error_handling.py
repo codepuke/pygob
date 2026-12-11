@@ -409,7 +409,7 @@ def test_encode_interface_field_unregistered_type_raises():
     # A GobStruct with a name that has no @gobstruct registration and no register() call.
     unregistered = GobStruct("TrulyUnregisteredType_XYZ", Schema("TrulyUnregisteredType_XYZ", V=INT), V=1)
     with pytest.raises(GobEncodeError, match="not registered"):
-        enc._encode_struct_payload({"Item": unregistered}, inner_schema, _deferred=[])
+        enc._encode_struct_payload({"Item": unregistered}, inner_schema)
 
 
 def test_encode_nested_schema_unregistered_raises():
@@ -468,16 +468,17 @@ def test_valid_bytes_field_with_bytearray():
 
 
 # ---------------------------------------------------------------------------
-# Encoder gaps: interface _deferred, SemanticType, array_length mismatch
+# Encoder gaps: interface payloads, SemanticType, array_length mismatch
 # ---------------------------------------------------------------------------
 
 
-def test_encode_struct_payload_without_deferred_for_interface_raises():
-    """_encode_struct_payload with a non-nil INTERFACE field and no _deferred raises GobEncodeError.
+def test_encode_struct_payload_interface_field_is_self_contained():
+    """An interface field's payload holds no type definition and an exact byte count.
 
-    The caller is responsible for passing _deferred=[]; calling the private method
-    directly without it should produce a clear error rather than silently failing.
+    The concrete type's definition goes to the stream as a message of its own,
+    ahead of the value message, so the field is just name, type id, count, value.
     """
+    from pygob.codec import encode_int, encode_string, encode_uint
     from pygob.types import GobStruct
     from pygob.wire import INTERFACE
 
@@ -487,9 +488,23 @@ def test_encode_struct_payload_without_deferred_for_interface_raises():
 
     buf = io.BytesIO()
     enc = Encoder(buf)
-    with pytest.raises(GobEncodeError, match="_deferred"):
-        enc._encode_struct_payload({"Value": point}, container_schema)
-        # _deferred defaults to None — should raise before trying to encode the interface field
+    enc.register("main.Point", point_schema)
+    payload = enc._encode_struct_payload({"Value": point}, container_schema)
+
+    point_id = enc._schema_registry["Point"]
+    point_body = enc._encode_struct_payload(point, point_schema)
+    assert payload == (
+        encode_uint(1)
+        + encode_string("main.Point")
+        + encode_int(point_id)
+        + encode_uint(len(point_body))
+        + point_body
+        + encode_uint(0)
+    )
+    # The Point definition was written to the stream, ahead of any value.
+    dec = Decoder(io.BytesIO(buf.getvalue()))
+    msg_id, _ = dec._read_message()
+    assert msg_id == -point_id
 
 
 def test_encode_list_array_length_mismatch_raises():
