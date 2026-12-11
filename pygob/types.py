@@ -431,7 +431,7 @@ class FrozenGobStruct(GobStructBase):
     def __delattr__(self, name: str) -> None:
         raise AttributeError("FrozenGobStruct is immutable")
 
-    def __hash__(self) -> int:
+    def __hash__(self) -> int:  # type: ignore[override]
         return hash((self.gob_type, frozenset(self._fields.items())))
 
 

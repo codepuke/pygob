@@ -34,7 +34,7 @@ def test_strict_by_default():
 
 def test_surrogateescape_keeps_the_bytes():
     value = pygob.decode(DATA, string_errors="surrogateescape")
-    assert value == {"\udcff": 1, "\udcfe": 2}
+    assert value == {chr(0xDCFF): 1, chr(0xDCFE): 2}
     assert [k.encode("utf-8", "surrogateescape") for k in value] == [b"\xfe", b"\xff"]
     assert Decoder(io.BytesIO(DATA), string_errors="surrogateescape").decode() == value
 

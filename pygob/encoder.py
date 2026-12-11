@@ -783,18 +783,21 @@ class Encoder:
             "pass elem_type= or key_type= explicitly"
         )
 
-    def _infer_field_desc(self, value: Any) -> int | Schema:
-        """Infer a field descriptor (bootstrap type ID or Schema) for *value*.
+    def _infer_field_desc(self, value: Any) -> Any:
+        """Infer a field descriptor for *value*.
 
-        Extends :meth:`_infer_type_id` to also handle ``GobStruct`` and
-        ``@gobstruct``-decorated dataclass instances.
+        Extends :meth:`_infer_type_id` to also handle ``GobStruct``,
+        ``FrozenGobStruct`` and ``@gobstruct``-decorated dataclass instances,
+        ``GobEncoded``, ``GobInterface`` and tuples.
 
         Args:
             value: A Python value.
 
         Returns:
-            A bootstrap type ID (int) for scalar types, or a ``Schema`` for
-            struct types.
+            A bootstrap type ID (int) for scalar types, a ``Schema`` for
+            struct types, a ``Marshaler`` for a ``GobEncoded``,
+            ``GOB_INTERFACE`` for a ``GobInterface``, or an ``ArrayOf`` for a
+            tuple.
 
         Raises:
             GobEncodeError: if no mapping exists for the value's type.
