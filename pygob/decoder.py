@@ -571,8 +571,12 @@ class Decoder:
             template = self._struct_template(type_id, struct_t)
         zeros, mutable = template
         values = dict(zeros)
-        for name, factory in mutable:
-            values[name] = factory()
+        if not self._in_key:
+            # In a map key a slice or map field can only be a pointer (Go
+            # cannot compare slices or maps), so one that was not sent is a
+            # nil pointer, and stays None, which hashes.
+            for name, factory in mutable:
+                values[name] = factory()
         field_num = -1
         # Like encoding/gob, take the end of the message as the end of the
         # struct; every encoder writes the 0 terminator anyway.

@@ -172,6 +172,14 @@ type VA struct {
 	B int
 }
 
+// PK is a map key with a slice and a map field. Go cannot compare slices or
+// maps, so a key holds them only through pointers; nil ones are not sent.
+type PK struct {
+	N int
+	S *[]int
+	M *map[string]int
+}
+
 // --- Interface values that keep their Go names ---
 
 // Celsius is a named basic type: it travels as a float64, and only its
@@ -685,6 +693,9 @@ func main() {
 		M{"a": M{"b": nil}},
 		A{{A{}}, nil},
 	)
+
+	// --- A struct key with nil pointers to a slice and a map ---
+	genMapKeys(dir, "map_pointer_field_key", map[PK]int{{N: 1}: 1, {N: 2}: 2})
 
 	fmt.Println("Done generating test data.")
 }

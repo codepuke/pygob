@@ -54,6 +54,12 @@ from the Go type name: Go sends a struct type that it first reached as a map
 key or element with an empty name, so `gob_type` may be `""`. A key taken from
 iterating over the map always works.
 
+A key struct holds a slice or a map only through a pointer (`*[]int`,
+`*map[string]int`), since Go cannot compare slices or maps. Such a field that
+was not sent is a nil pointer, so it decodes to `None` in a key, where the same
+field in any other struct decodes to `[]` or `{}`. A key whose pointer is not
+nil is a `GobDecodeError`, since the slice or map it holds cannot be hashed.
+
 ## Arrays
 
 Gob distinguishes a fixed-size array from a slice. Pass `array_length` to encode

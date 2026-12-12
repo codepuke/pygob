@@ -43,7 +43,9 @@ attached to the GitHub release.
 - An absent array field decodes to `None`, as an absent struct field does; it
   was `[]` (`()` in a frozen map key). Go leaves an array field out only when
   it is a nil pointer (`*[3]int`), so `None` re-encodes as that nil pointer,
-  where `[]` failed to encode at all.
+  where `[]` failed to encode at all. In a map key, a slice or map field that
+  was not sent (Go's nil `*[]T` or `*map[K]V`, the only way a key holds one) is
+  `None` too: it was `()` for a slice, and a map made the key unhashable.
 - Every array must have exactly its type's length wherever it appears: a
   field, an element, a map key or value, the top level, an interface value.
   `GobEncodeError` names both counts, and a top-level array of the wrong

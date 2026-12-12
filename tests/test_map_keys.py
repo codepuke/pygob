@@ -112,6 +112,22 @@ def test_interface_key():
     assert keys[0].From == _point(1, 2) and keys[0].Steps == (3, 4)
 
 
+def test_nil_pointer_fields_in_a_key():
+    """Go: map[PK]int, PK holding a *[]int and a *map[string]int, both nil. A
+    key holds a slice or a map only through a pointer, so a field that was not
+    sent is a nil pointer: None, which hashes, not a fresh [] or {}. Outside a
+    key the same fields decode to [] and {}."""
+    # Reached first as a map key, the struct type arrives unnamed.
+    schema = Schema("", N=GOB_INT, S=pygob.SliceOf(GOB_INT), M=pygob.MapOf(GOB_STRING, GOB_INT))
+    decoded = _decode("map_pointer_field_key")
+    assert decoded == {
+        FrozenGobStruct("", schema, N=1, S=None, M=None): 1,
+        FrozenGobStruct("", schema, N=2, S=None, M=None): 2,
+    }
+    assert next(iter(decoded)).gob_schema == schema
+    assert pygob.decode(pygob.encode(GobStruct("PK", schema, N=1))) == {"N": 1, "S": [], "M": {}}
+
+
 def test_struct_values_stay_mutable():
     """Only keys are frozen: a struct in a map's value or a list is a GobStruct."""
     schema = Schema("Box", Corners=pygob.ArrayOf(GOB_INT, 2), Items=pygob.MapOf(POINT, POINT))
@@ -136,6 +152,7 @@ def test_struct_values_stay_mutable():
     ("map_uuid_key", DEFAULT_CODECS, Marshaler("UUID", "binary")),
     ("map_time_key", None, None),
     ("map_time_key", DEFAULT_CODECS, Marshaler("Time", "gob")),
+    ("map_pointer_field_key", None, None),
 ])
 def test_reencode_map(go_verify, name: str, codecs, key_type):
     """A decoded map re-encodes: the encoder infers a struct key's schema, a

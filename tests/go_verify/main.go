@@ -138,6 +138,13 @@ type VA struct {
 	B int
 }
 
+// PK is a map key with pointers to a slice and a map.
+type PK struct {
+	N int
+	S *[]int
+	M *map[string]int
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer (as in generate_testdata.go).
@@ -632,6 +639,9 @@ func run(testName string, data []byte) {
 
 	case "map_interface_key":
 		decodeOne[map[interface{}]int](data)
+
+	case "map_pointer_field_key":
+		decodeOne[map[PK]int](data)
 
 	// --- Marshaler fields: every Event in the stream, rendered by eventView ---
 	case "event_stream":
