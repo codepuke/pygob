@@ -228,6 +228,7 @@ uv run pytest tests/test_go_verify.py  # run Go cross-validation tests (requires
 go -C tests run generate_testdata.go   # regenerate test fixtures (deterministic)
 go -C tests vet ./...                  # vet the generator and go_verify
 uv run mypy                            # strict type check of pygob/ (test_typing.py runs it too)
+uv run --locked pytest                 # what CI runs (.github/workflows/test.yml), after gofmt, vet and a fixture check
 go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob  # manually test Go verifier
 ```
 

@@ -39,6 +39,7 @@ exclude = [
     "/PROGRESS.md",
     "/uv.lock",
     "/.claude",
+    "/.github",
 ]
 
 [tool.pytest.ini_options]

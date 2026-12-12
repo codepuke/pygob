@@ -1,0 +1,59 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least-privilege default for the GITHUB_TOKEN.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The Go programs under tests/: go_verify, the Go reader the encoder
+      # tests check pygob's output against, and the fixture generator.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          cache-dependency-path: tests/go.sum
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.13
+          # The oldest Python pygob supports, and the one mypy checks against.
+          python-version: "3.10"
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l tests)
+          if [ -n "$unformatted" ]; then
+            echo "unformatted files:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: Vet
+        run: go -C tests vet ./...
+
+      # The generator is deterministic, so regenerating changes no fixture
+      # unless the generator changed without them.
+      - name: Fixtures are current
+        run: |
+          go -C tests run generate_testdata.go > /dev/null
+          changed=$(git status --porcelain -- tests/testdata)
+          if [ -n "$changed" ]; then
+            echo "regenerating the fixtures changed:"; echo "$changed"; exit 1
+          fi
+
+      # Builds go_verify once, so the first test that runs it does not pay
+      # for the compile.
+      - name: Build go_verify
+        run: go -C tests run ./go_verify scalar_int_zero < tests/testdata/scalar_int_zero.gob
+
+      # Runs mypy --strict too (tests/test_typing.py).
+      - name: Test
+        run: uv run --locked pytest

@@ -689,7 +689,8 @@ pygob/
 │                    # SliceOf, MapOf, ArrayOf, Marshaler, GobEncoded, GobInterface
 ├── codecs.py        # Built-in codecs (time.Time, uuid.UUID) and Unrepresentable
 ├── decoder.py       # Decoder: stream framing, type registry, value decoding, limits
-└── encoder.py       # Encoder: stream framing, type emission, value encoding
+├── encoder.py       # Encoder: stream framing, type emission, value encoding
+└── py.typed         # Marks the package as typed (PEP 561)
 
 tests/
 ├── go.mod                 # Go module github.com/codepuke/pygob/tests (run Go commands here)
@@ -705,7 +706,8 @@ tests/
 ├── test_error_handling.py # Malformed and hostile input, the limits
 ├── test_examples.py       # The snippets shown on codepuke.com
 ├── test_docs.py           # Every Python block in this README and docs/ runs
-└── test_*.py              # Codec, wire, types, interfaces, map keys, marshalers, strings
+├── test_typing.py         # mypy --strict over pygob/
+└── test_*.py              # Codec, wire, types, interfaces, map keys, marshalers, strings, arrays
 ```
 
 ### Running tests
@@ -715,7 +717,10 @@ uv run pytest                           # all tests
 uv run pytest tests/test_codec.py       # one file
 uv run pytest -x                        # stop on first failure
 uv run pytest tests/test_go_verify.py   # Go cross-validation (requires go on PATH)
+uv run mypy                             # strict type check (tests/test_typing.py runs it too)
 ```
+
+CI ([`.github/workflows/test.yml`](.github/workflows/test.yml)) runs on every push and pull request to `main`, on Python 3.10 with Go installed: `gofmt` and `go vet` over `tests/`, a check that regenerating the fixtures changes none of them, and `uv run --locked pytest`, which includes the Go cross-validation and mypy.
 
 ### Regenerating test fixtures
 
