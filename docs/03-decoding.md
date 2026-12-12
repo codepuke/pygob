@@ -23,6 +23,10 @@ Go marshaler type, such as `time.Time`, to a `GobEncoded`, unless a codec turns
 it into a Python value (see [Custom & Named Types](07-custom-types.md)). A map
 key is decoded hashable, so a struct key is a `FrozenGobStruct` and an array key
 a `tuple` (see [Collections](04-collections.md#struct-array-and-marshaler-keys)).
+An interface value decodes to the value it holds, or, with
+`wrap_interfaces=True` on `Decoder` or `decode()`, to a `GobInterface` that
+keeps its Go type's name (see
+[Interface Values](06-interfaces.md#keeping-every-go-name-wrap_interfaces)).
 
 ## `GobStruct`
 

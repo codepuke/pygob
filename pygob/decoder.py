@@ -17,6 +17,7 @@ from pygob.types import (
     FieldType,
     FrozenGobStruct,
     GobEncoded,
+    GobInterface,
     GobStruct,
     GobStructBase,
     MapOf,
@@ -156,6 +157,17 @@ class Decoder:
     values average less than one byte per 64 declared fields beyond the first
     1 Mi.  ``0`` leaves the 1 Mi floor alone, and ``math.inf`` turns the check
     off.  A negative value or NaN raises ``ValueError``.
+
+    *wrap_interfaces*, when true, decodes every interface value that is not
+    nil to a :class:`GobInterface` holding the name its Go type was
+    registered under, as the stream sends it, the field type descriptor of
+    its concrete type, and the value decoded as usual: in a field, an
+    element, a map key or value, nested at any depth, and at the top level.
+    Such a value re-encodes into an interface under the same name, whatever
+    it holds.  A nil interface is still ``None``.  By default (``False``) an
+    interface value decodes to the value it holds, and only a struct keeps
+    its name, as ``go_name``; a struct inside a ``GobInterface`` keeps its
+    ``go_name`` too.
     """
 
     def __init__(
@@ -166,6 +178,7 @@ class Decoder:
         max_depth: int = DEFAULT_MAX_DEPTH,
         string_errors: str = "strict",
         zero_value_budget: float = DEFAULT_ZERO_VALUE_BUDGET,
+        wrap_interfaces: bool = False,
     ) -> None:
         if string_errors not in STRING_ERRORS:
             raise ValueError(
@@ -225,6 +238,7 @@ class Decoder:
         # continue into later messages, so this is shared, not per message.
         self._cur = BufferReader()
         self._max_depth = max_depth
+        self._wrap_interfaces = wrap_interfaces
         self._depth = 0
         # Above zero while a map key is decoded: composites decode hashable.
         self._in_key = 0
@@ -596,10 +610,13 @@ class Decoder:
         A struct value keeps the name its Go type is registered under (the
         ``gob.Register`` name, such as ``main.Point``) as its ``go_name``, so
         that it can go back into an interface under the same name.  Like a
-        type definition's name, it must be valid UTF-8.
+        type definition's name, it must be valid UTF-8.  With
+        ``wrap_interfaces``, every value comes back in a :class:`GobInterface`
+        holding that name and its concrete type's descriptor.
 
         Returns:
-            The decoded concrete Python value, or ``None`` for a nil interface.
+            The decoded concrete Python value, its ``GobInterface`` with
+            ``wrap_interfaces``, or ``None`` for a nil interface.
         """
         name_len = cur.read_uint()
         if name_len == 0:
@@ -610,6 +627,10 @@ class Decoder:
             )
         go_name = _utf8(cur.read_raw(name_len), "interface type name")
         concrete_id = self._decode_type_sequence(cur, in_interface=True)
+        if self._wrap_interfaces and concrete_id == INTERFACE:
+            raise GobDecodeError(
+                f"interface value {go_name!r} has an interface as its concrete type"
+            )
         cur.read_uint()  # the value's byte count, ignored as explained above
         value = self._decode_value(concrete_id, cur)
         wt = self._type_registry.get(concrete_id)
@@ -617,6 +638,8 @@ class Decoder:
             # A struct value is built afresh for each decode, so nothing else
             # holds it yet; a frozen one hashes without its go_name.
             object.__setattr__(value, "go_name", go_name)
+        if self._wrap_interfaces:
+            return GobInterface(go_name, self._describe(concrete_id), value)
         return value
 
     def _decode_list(self, elem_type_id: int, count: int, cur: BufferReader) -> list[Any]:

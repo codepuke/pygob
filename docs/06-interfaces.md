@@ -34,11 +34,55 @@ A struct that came out of an interface keeps the name its Go type was
 registered under, which the stream sends with it, as `go_name`: `main.Point`
 for Go's `gob.Register(Point{})` in package `main`, or `*main.Point` for
 `gob.Register(&Point{})`. So it goes back into an interface under the same
-name, and a decoded struct with interface fields re-encodes as it came. Any
-other value comes back plain: an `int` from an interface is a plain `int`, so
-encoding it into an interface again needs its name back, as the sections below
-show. `go_name` takes no part in equality, and is `None` on a struct that did
-not come from an interface.
+name, and a decoded struct with interface fields re-encodes as it came. By
+default any other value comes back plain: an `int` from an interface is a
+plain `int`, so encoding it into an interface again needs its name back, as
+the sections below show, unless you decode with `wrap_interfaces=True`, which
+keeps every name. `go_name` takes no part in equality, and is `None` on a
+struct that did not come from an interface.
+
+## Keeping every Go name: `wrap_interfaces`
+
+Pass `wrap_interfaces=True` to `Decoder` or `decode()`, and every interface
+value that is not nil decodes to a [`GobInterface`](#any-other-value-gobinterface)
+instead: the name the stream sent with it, the field type descriptor of its
+concrete type, and the value, decoded as it would be otherwise. That holds in
+a struct field, a slice element, a map key or value, at any depth, and for a
+top-level interface value, which itself comes back as a `GobInterface`. A
+struct inside one keeps its `go_name` too, and the wrapper's type is the
+struct's own schema.
+
+```python
+import io
+import pygob
+from pygob import Decoder, Encoder, GobInterface, Schema, GOB_FLOAT, GOB_INTERFACE, GOB_STRING
+
+# Go: Container{Name: "temp", Value: Celsius(21.5)}, with type Celsius float64
+# and gob.Register(Celsius(0)).
+ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
+data = pygob.encode({"Name": "temp", "Value": GobInterface("main.Celsius", GOB_FLOAT, 21.5)},
+                    schema=ContainerSchema)
+
+print(pygob.decode(data).Value)                        # 21.5
+box = pygob.decode(data, wrap_interfaces=True)
+print(box.Value)                                       # GobInterface('main.Celsius', 4, 21.5)
+assert pygob.decode(pygob.encode(box), wrap_interfaces=True) == box   # as it came
+```
+
+A re-encoded wrapper writes the same name and an equivalent type definition,
+so Go decodes it to the type it sent: `main.Celsius` above, not `float64`. Go
+map keys that differ in Go but are equal in Python, such as `int(1)`,
+`int64(1)`, `true` and `1.0` in a `map[any]int`, stay apart as wrapped keys,
+since their names differ (see
+[Type Mapping & Limitations](08-type-mapping.md#limitations)).
+
+A value a codec decoded re-encodes only through the same codec: with
+`DEFAULT_CODECS`, a `time.Time` in an interface comes back as
+`GobInterface("time.Time", Marshaler("Time", "gob"), datetime(...))`, and the
+encoder needs the codec to write it. Decode without codecs to keep the bytes
+as a `GobEncoded`, which round-trips exactly.
+
+The option is off by default, so that a plain value stays plain.
 
 ## Python → Go: name the concrete type
 
@@ -142,8 +186,10 @@ print(pygob.decode(data))   # {None: 1, 'a': 2}
 
 Go's `enc.Encode(&x)`, with `x` of type `any`, writes a top-level interface
 value: the type name travels with it, and the reader decodes it with
-`var x any; dec.Decode(&x)`. Encode a `GobInterface` at the top level to write
-one:
+`var x any; dec.Decode(&x)`. It decodes to the value it holds, or, with
+`wrap_interfaces=True`, to a `GobInterface`, which is the only way a struct
+from one goes back as an interface value rather than as a plain struct. Encode
+a `GobInterface` at the top level to write one:
 
 ```python
 import pygob

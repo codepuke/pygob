@@ -132,7 +132,7 @@ enc.encode(Person(Name="Alice", Age=30, Location=Point(X=10, Y=20)))
 
 ### 3. GobStruct (decode → re-encode)
 
-`GobStruct` instances carry their schema internally, so decoded values can be re-encoded without any additional setup. That includes interface fields holding structs, which keep their Go names (`go_name`); an interface field holding any other value decodes to the plain value, and needs a `GobInterface` to be re-encoded (see [Interface values](#interface-values)).
+`GobStruct` instances carry their schema internally, so decoded values can be re-encoded without any additional setup. That includes interface fields holding structs, which keep their Go names (`go_name`); an interface field holding any other value decodes to the plain value, and needs a `GobInterface` to be re-encoded, unless it was decoded with `wrap_interfaces=True` (see [Interface values](#interface-values)).
 
 ```python
 from pygob import Decoder, Encoder
@@ -338,6 +338,22 @@ enc.encode(GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1}))
 Go registers the basic types and slices of them itself, but not maps or other composites, so the Go reader must register those: `gob.Register(map[string]int{})`.
 
 A nil interface decodes as `None`, and `None` encodes as one, in a field, an element or a map key: Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`, and encodes back from `{None: 1, GobInterface("string", GOB_STRING, "a"): 2}` with `key_type=GOB_INTERFACE`.
+
+To keep every Go name, decode with `wrap_interfaces=True` (on `Decoder` or `decode()`): every interface value that is not nil, at any depth and at the top level, then decodes to a `GobInterface` holding the name the stream sent, its concrete type's descriptor and the value, and re-encodes as it came, under the same name:
+
+```python
+import pygob
+from pygob import GobInterface, Schema, GOB_FLOAT, GOB_INTERFACE, GOB_STRING
+
+# Go: Container{Name: "temp", Value: Celsius(21.5)}, with gob.Register(Celsius(0))
+ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
+data = pygob.encode({"Name": "temp", "Value": GobInterface("main.Celsius", GOB_FLOAT, 21.5)}, schema=ContainerSchema)
+
+print(pygob.decode(data).Value)                         # 21.5
+print(pygob.decode(data, wrap_interfaces=True).Value)   # GobInterface('main.Celsius', 4, 21.5)
+```
+
+A value a codec decoded (a `datetime` from `time.Time`, with `DEFAULT_CODECS`) re-encodes only through the same codec; decode without codecs for an exact round trip. Interface map keys that differ in Go but are equal in Python (`int(1)`, `int64(1)`, `true`, `1.0`) stay distinct as wrapped keys.
 
 ## GobEncoder / BinaryMarshaler types
 
@@ -611,7 +627,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
-| `interface{}` | inner value (a struct keeps its `go_name`) | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |
+| `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
@@ -620,11 +636,11 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 
 ## Limitations
 
-- **`interface{}` encoding needs the Go type's name, and decoding keeps it only for structs.** Decoding needs no registration: the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`; a struct can go in as it is, under its `go_name`, the name `encoder.register(go_name, schema)` gave it, or its bare name. The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself. A struct decoded from an interface keeps its registered name as `go_name`, so it re-encodes as it came; any other value decoded from an interface is the plain value, without its Go name, and needs a `GobInterface` again to go back into one.
+- **`interface{}` encoding needs the Go type's name, and decoding keeps it only for structs unless asked.** Decoding needs no registration: the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`; a struct can go in as it is, under its `go_name`, the name `encoder.register(go_name, schema)` gave it, or its bare name. The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself. A struct decoded from an interface keeps its registered name as `go_name`, so it re-encodes as it came; any other value decoded from an interface is the plain value, without its Go name, and needs a `GobInterface` again to go back into one, unless it was decoded with `wrap_interfaces=True`, which returns every interface value as a `GobInterface`.
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).
-- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. So do string keys that are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries share one `dict` key, and the last one decoded wins.
+- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. So do string keys that are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries share one `dict` key, and the last one decoded wins. Decoded with `wrap_interfaces=True`, interface keys stay apart: each is a `GobInterface` holding its Go type's name.
 - **Strings that are not UTF-8 are an error by default.** A Go `string` may hold any bytes. Pass `string_errors="surrogateescape"` to `Decoder` or `decode()` to keep them (the encoder writes them back unchanged), or `string_errors="replace"` for U+FFFD.
 - **Map ordering.** Go map iteration order is random, so byte-level comparison of map-containing gob streams is not reliable. Decode and compare values instead.
 - **Arbitrary-precision integers.** Python `int` is unbounded; gob is bounded to 64-bit integers. Values exceeding 64 bits will decode correctly in Python but will not be accepted by a standard Go decoder.

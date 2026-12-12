@@ -667,8 +667,13 @@ class GobInterface:
     type.  A struct value needs no wrapper: the encoder names it by its
     ``go_name``, the name given to ``Encoder.register``, or its bare name.
 
+    A decoder made with ``wrap_interfaces=True`` returns every interface value
+    that is not nil as a ``GobInterface``, holding the name the stream sent
+    and the descriptor of the concrete type, so it re-encodes as it came.
+
     A ``GobInterface`` is immutable, and hashable when its value is, so it
-    can be a key of a ``map[any]T``.
+    can be a key of a ``map[any]T``: ``int(1)`` and ``int64(1)`` are distinct
+    keys, as in Go, since their names differ.
     """
 
     __slots__ = ("go_name", "wire_type", "value")

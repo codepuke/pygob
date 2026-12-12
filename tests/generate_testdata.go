@@ -172,6 +172,55 @@ type VA struct {
 	B int
 }
 
+// --- Interface values that keep their Go names ---
+
+// Celsius is a named basic type: it travels as a float64, and only its
+// registered name, "main.Celsius", says what it is.
+type Celsius float64
+
+// registerFresh registers what the interface_wrapped stream puts in
+// interfaces, other than what Go registers itself (basic types and slices
+// of them).
+func registerFresh() {
+	gob.Register(Celsius(0))
+	gob.Register(Point{})
+	gob.Register(&PtrPoint{})
+	gob.Register(Leaf{})
+	gob.Register(Container{})
+	gob.Register(time.Time{})
+	gob.Register(map[string]int{})
+	gob.Register(map[string]interface{}{})
+	gob.Register([]interface{}{})
+	gob.Register(S{})
+	gob.Register(M{})
+	gob.Register(A{})
+}
+
+// freshValues returns the values of the fixtures a fresh process of this
+// program writes (see genFresh), each as a top-level interface value.
+func freshValues(name string) []interface{} {
+	switch name {
+	case "interface_wrapped":
+		return []interface{}{
+			42,
+			[]int{1, 2},
+			map[string]int{"a": 1},
+			Celsius(21.5),
+			time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+			Point{X: 3, Y: 4},
+			&PtrPoint{X: 5, Y: 6},
+			S{S{}, S{S{}}},
+			M{"a": M{"b": nil}},
+			A{{A{}}, nil},
+			Container{Name: "box", Value: Celsius(1.5)},
+			[]interface{}{Leaf{X: 1}, 5, nil, []interface{}{"deep", int64(7)}},
+			map[string]interface{}{"k": uint8(9)},
+		}
+	}
+	log.Fatalf("no fresh stream named %q", name)
+	return nil
+}
+
 // --- The zero-value budget ---
 
 // Wide300 has 300 int fields, F0 to F299. A slice of zero Wide300 values
@@ -204,6 +253,16 @@ func main() {
 		n, err := strconv.Atoi(os.Args[2])
 		must(err)
 		must(gob.NewEncoder(os.Stdout).Encode(make([]Wide300, n)))
+		return
+	}
+	// "fresh name" writes freshValues(name) to stdout; see genFresh.
+	if len(os.Args) == 3 && os.Args[1] == "fresh" {
+		registerFresh()
+		enc := gob.NewEncoder(os.Stdout)
+		for _, v := range freshValues(os.Args[2]) {
+			x := v
+			must(enc.Encode(&x))
+		}
 		return
 	}
 
@@ -608,6 +667,17 @@ func main() {
 	// --- Absent arrays: A nil, A pointing to a zero array, A a zero array ---
 	genStream(dir, "array_absent", PA{B: 7}, PA{A: &[3]int{}, B: 7}, VA{B: 7})
 
+	// --- Interface values that keep their Go names ---
+	// Every value is a top-level interface value, written by a fresh process.
+	genFresh(dir, "interface_wrapped")
+
+	// Keys that are distinct in Go but equal in Python: wrapped in
+	// GobInterface, the five stay apart.
+	anyKeys := map[interface{}]int{"a": 5, float64(1): 4, int(1): 1, int64(1): 2, true: 3}
+	genMap(dir, "map_any_distinct_keys", anyKeys, J{
+		"type": "custom", "checked_by": "tests/test_wrap_interfaces.py", "value": typedKeys(anyKeys),
+	})
+
 	// --- Collections that contain themselves: in a struct, then at the top level ---
 	genStream(dir, "recursive_collections",
 		Cycles{S: S{S{}, S{S{}}}, M: M{"a": M{"b": nil}}, A: A{{A{}}, nil}},
@@ -644,6 +714,36 @@ func genWide300(dir, name string, n int) {
 	data, err := exec.Command(self, "wide300", strconv.Itoa(n)).Output()
 	must(err)
 	write(dir, name, data, J{"type": "custom", "checked_by": "tests/test_error_handling.py", "count": n})
+}
+
+// genFresh writes the fixture freshValues(name), each value encoded as a
+// top-level interface value (Encode(&x), x of type any) by a fresh process:
+// this program runs itself to do it, so type ids, and the names gob sends,
+// are those of a Go program that sends these values first. (gob caches type
+// names process-wide: once this process has sent time.Time through a
+// pointer or a map, it sends it unnamed everywhere.) The sidecar holds what
+// encoding/gob decodes into an any, rendered by typedTree, as go_verify's
+// any_stream renders it.
+func genFresh(dir, name string) {
+	self, err := os.Executable()
+	must(err)
+	data, err := exec.Command(self, "fresh", name).Output()
+	must(err)
+	registerFresh()
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	values := []interface{}{}
+	for range freshValues(name) {
+		var v interface{}
+		if err := dec.Decode(&v); err != nil {
+			log.Fatalf("%s: decoding value %d: %v", name, len(values), err)
+		}
+		values = append(values, typedTree(reflect.ValueOf(&v).Elem()))
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		log.Fatalf("%s: want io.EOF after the last value, got %v", name, err)
+	}
+	write(dir, name, data, J{"type": "custom", "checked_by": "tests/test_wrap_interfaces.py", "values": values})
 }
 
 // quotedKeys returns m with each key quoted by %q, so JSON can carry keys
@@ -735,7 +835,11 @@ func sortedMapStream(m interface{}) []byte {
 	mv := reflect.ValueOf(m)
 	keys := mv.MapKeys()
 	sort.Slice(keys, func(i, j int) bool {
-		return fmt.Sprintf("%#v", keys[i].Interface()) < fmt.Sprintf("%#v", keys[j].Interface())
+		a, b := keys[i].Interface(), keys[j].Interface()
+		if ka, kb := fmt.Sprintf("%#v", a), fmt.Sprintf("%#v", b); ka != kb {
+			return ka < kb
+		}
+		return fmt.Sprintf("%T", a) < fmt.Sprintf("%T", b) // int(1) and int64(1)
 	})
 	var want []byte
 	for _, k := range keys {
@@ -849,6 +953,48 @@ func tree(v reflect.Value) interface{} {
 		iter := v.MapRange()
 		for iter.Next() {
 			m[fmt.Sprint(iter.Key().Interface())] = tree(iter.Value())
+		}
+		return m
+	default:
+		return v.Interface()
+	}
+}
+
+// typedTree renders v as tree does, except that a non-nil interface becomes
+// {"$T": its dynamic type, "v": its value}, so the sidecar shows which Go
+// type each interface value decoded to. It matches typedTree in go_verify.
+func typedTree(v reflect.Value) interface{} {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return J{"$T": v.Elem().Type().String(), "v": typedTree(v.Elem())}
+	case reflect.Pointer:
+		if v.IsNil() {
+			return nil
+		}
+		return typedTree(v.Elem())
+	case reflect.Struct:
+		if v.Type().PkgPath() != "main" {
+			return v.Interface() // time.Time: its own JSON
+		}
+		m := J{"$type": v.Type().Name()}
+		for i := 0; i < v.NumField(); i++ {
+			m[v.Type().Field(i).Name] = typedTree(v.Field(i))
+		}
+		return m
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, v.Len())
+		for i := range out {
+			out[i] = typedTree(v.Index(i))
+		}
+		return out
+	case reflect.Map:
+		m := J{}
+		iter := v.MapRange()
+		for iter.Next() {
+			m[fmt.Sprint(iter.Key().Interface())] = typedTree(iter.Value())
 		}
 		return m
 	default:

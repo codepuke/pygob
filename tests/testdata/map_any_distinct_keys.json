@@ -1,0 +1,11 @@
+{
+  "checked_by": "tests/test_wrap_interfaces.py",
+  "type": "custom",
+  "value": {
+    "bool true": 3,
+    "float64 1": 4,
+    "int 1": 1,
+    "int64 1": 2,
+    "string \"a\"": 5
+  }
+}

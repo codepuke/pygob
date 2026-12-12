@@ -80,7 +80,8 @@ stream can be re-encoded with no additional setup. That includes its interface
 fields when they hold structs, which keep their Go names; an interface field
 holding any other value comes back as the plain value, and needs a
 [`GobInterface`](06-interfaces.md#any-other-value-gobinterface) to be
-re-encoded.
+re-encoded, unless the stream was decoded with
+[`wrap_interfaces=True`](06-interfaces.md#keeping-every-go-name-wrap_interfaces).
 
 ```python
 from pygob import Decoder, Encoder

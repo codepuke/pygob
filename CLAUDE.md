@@ -114,7 +114,7 @@ fieldType is: {Name string, Id int}
 | array | `list` | Array length not preserved on the value; a `tuple` as a map key; an absent field (only a nil `*[N]T` is omitted) is `None` |
 | map | `dict` | |
 | struct | `GobStruct` | Dict-like with `.gob_type` name and attribute access; a hashable `FrozenGobStruct` as a map key (both share the read-only base `GobStructBase`) |
-| interface | decoded inner value with `.gob_type` on structs | |
+| interface | decoded inner value with `.gob_type` on structs; with `wrap_interfaces=True`, `GobInterface(go_name, descriptor, value)` | |
 | GobEncoder/BinaryMarshaler/TextMarshaler | `GobEncoded(type_name, data, kind)` | kind is "gob", "binary" or "text"; immutable, hashable; or a codec's value |
 
 ### Encoding types
@@ -192,6 +192,8 @@ Decoded as the inner concrete value. If the concrete value is a struct, it's a `
 encoder.register("main.Point", PointSchema)
 encoder.encode({"Name": "box", "Value": point}, schema=ContainerSchema)
 ```
+
+With `Decoder(..., wrap_interfaces=True)` (or `decode(..., wrap_interfaces=True)`) every non-nil interface value, at any depth and at the top level, decodes to `GobInterface(name as sent, descriptor, value)`, the descriptor being the decoder's cached one for that type ID (a struct's is its `gob_schema`). Off by default.
 
 Any value can be wrapped in `GobInterface(go_name, wire_type, value)`, which names its Go type (`reflect.Type.String()`: `int`, `[]int`, `[]uint8`, `map[string]int`, or the `gob.Register` name). At the top level it is written as a top-level interface value (type ID 8), as Go's `Encode(&x)` with `x any` does. Go pre-registers basic types and slices of them, not maps: go_verify registers `map[string]int{}` and `[]interface{}{}`.
 

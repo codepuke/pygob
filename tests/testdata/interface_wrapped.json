@@ -1,0 +1,126 @@
+{
+  "checked_by": "tests/test_wrap_interfaces.py",
+  "type": "custom",
+  "values": [
+    {
+      "$T": "int",
+      "v": 42
+    },
+    {
+      "$T": "[]int",
+      "v": [
+        1,
+        2
+      ]
+    },
+    {
+      "$T": "map[string]int",
+      "v": {
+        "a": 1
+      }
+    },
+    {
+      "$T": "main.Celsius",
+      "v": 21.5
+    },
+    {
+      "$T": "time.Time",
+      "v": "2024-01-02T03:04:05Z"
+    },
+    {
+      "$T": "main.Point",
+      "v": {
+        "$type": "Point",
+        "X": 3,
+        "Y": 4
+      }
+    },
+    {
+      "$T": "*main.PtrPoint",
+      "v": {
+        "$type": "PtrPoint",
+        "X": 5,
+        "Y": 6
+      }
+    },
+    {
+      "$T": "main.S",
+      "v": [
+        [],
+        [
+          []
+        ]
+      ]
+    },
+    {
+      "$T": "main.M",
+      "v": {
+        "a": {
+          "b": {}
+        }
+      }
+    },
+    {
+      "$T": "main.A",
+      "v": [
+        [
+          [
+            [],
+            []
+          ]
+        ],
+        []
+      ]
+    },
+    {
+      "$T": "main.Container",
+      "v": {
+        "$type": "Container",
+        "Name": "box",
+        "Value": {
+          "$T": "main.Celsius",
+          "v": 1.5
+        }
+      }
+    },
+    {
+      "$T": "[]interface {}",
+      "v": [
+        {
+          "$T": "main.Leaf",
+          "v": {
+            "$type": "Leaf",
+            "X": 1
+          }
+        },
+        {
+          "$T": "int",
+          "v": 5
+        },
+        null,
+        {
+          "$T": "[]interface {}",
+          "v": [
+            {
+              "$T": "string",
+              "v": "deep"
+            },
+            {
+              "$T": "int64",
+              "v": 7
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "$T": "map[string]interface {}",
+      "v": {
+        "k": {
+          "$T": "uint8",
+          "v": 9
+        }
+      }
+    }
+  ]
+}

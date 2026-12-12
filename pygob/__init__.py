@@ -129,6 +129,7 @@ def decode(
     string_errors: str = "strict",
     max_depth: int = DEFAULT_MAX_DEPTH,
     zero_value_budget: float = DEFAULT_ZERO_VALUE_BUDGET,
+    wrap_interfaces: bool = False,
 ) -> Any:
     """Decode a gob value from *data*.
 
@@ -147,6 +148,10 @@ def decode(
             slots earned per byte read (64 by default; ``0`` keeps only the
             1 Mi floor, ``math.inf`` turns the check off).  See
             :class:`Decoder`.
+        wrap_interfaces: Decode every interface value that is not nil to a
+            :class:`GobInterface` holding its Go type's registered name, so
+            it re-encodes into an interface as it came (``False`` by
+            default).  See :class:`Decoder`.
 
     Returns:
         The decoded Python value.
@@ -164,5 +169,6 @@ def decode(
         string_errors=string_errors,
         max_depth=max_depth,
         zero_value_budget=zero_value_budget,
+        wrap_interfaces=wrap_interfaces,
     )
     return dec.decode()

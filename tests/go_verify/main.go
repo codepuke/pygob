@@ -169,6 +169,10 @@ type Cycles struct {
 	A A
 }
 
+// Celsius is a named basic type, registered as "main.Celsius" (as in
+// generate_testdata.go).
+type Celsius float64
+
 // Ping and Pong refer to each other.
 type Ping struct {
 	N    int
@@ -232,6 +236,9 @@ func typedTree(v reflect.Value) interface{} {
 		}
 		return typedTree(v.Elem())
 	case reflect.Struct:
+		if v.Type().PkgPath() != "main" {
+			return v.Interface() // time.Time: its own JSON
+		}
 		m := map[string]interface{}{"$type": v.Type().Name()}
 		for i := 0; i < v.NumField(); i++ {
 			m[v.Type().Field(i).Name] = typedTree(v.Field(i))
@@ -706,6 +713,13 @@ func main() {
 	// or other composites: a reader must register those it expects.
 	gob.Register(map[string]int{})
 	gob.Register([]interface{}{})
+	// The interface_wrapped values (as in generate_testdata.go's registerFresh).
+	gob.Register(Celsius(0))
+	gob.Register(time.Time{})
+	gob.Register(map[string]interface{}{})
+	gob.Register(S{})
+	gob.Register(M{})
+	gob.Register(A{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")
