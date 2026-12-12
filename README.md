@@ -612,7 +612,7 @@ GobError (base)
 
 | Exception | When raised |
 |---|---|
-| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values whose zero fields far outnumber the stream's bytes (see "Untrusted input" in Decoding Values) |
+| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values that overdraw the zero-value budget (see [Limits](docs/03-decoding.md#limits)) |
 | `EndOfStreamError` | `decode()` called after the last value of a cleanly ended stream |
 | `GobEncodeError` | Type mismatch, missing required fields |
 

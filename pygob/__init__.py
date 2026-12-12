@@ -6,7 +6,7 @@ from io import BytesIO
 from typing import Any
 
 from pygob.codecs import DEFAULT_CODECS, Codec, Unrepresentable
-from pygob.decoder import Decoder
+from pygob.decoder import DEFAULT_MAX_DEPTH, DEFAULT_ZERO_VALUE_BUDGET, Decoder
 from pygob.encoder import Encoder
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobEncodeError, GobError
 from pygob.types import (
@@ -125,6 +125,8 @@ def decode(
     *,
     codecs: "dict | None" = None,
     string_errors: str = "strict",
+    max_depth: int = DEFAULT_MAX_DEPTH,
+    zero_value_budget: float = DEFAULT_ZERO_VALUE_BUDGET,
 ) -> Any:
     """Decode a gob value from *data*.
 
@@ -138,6 +140,11 @@ def decode(
         string_errors: What to do with a string that is not valid UTF-8:
             ``"strict"`` (raise), ``"surrogateescape"`` (keep the bytes) or
             ``"replace"`` (U+FFFD).  See :class:`Decoder`.
+        max_depth: How deeply values may nest (10,000 by default).
+        zero_value_budget: The zero-value budget's rate, in struct field
+            slots earned per byte read (64 by default; ``0`` keeps only the
+            1 Mi floor, ``math.inf`` turns the check off).  See
+            :class:`Decoder`.
 
     Returns:
         The decoded Python value.
@@ -146,7 +153,14 @@ def decode(
         EndOfStreamError: if *data* is empty.
         GobDecodeError: if *data* is truncated or malformed, or the type is
             unknown.
+        ValueError: if *zero_value_budget* is negative or NaN.
     """
     buf = BytesIO(data)
-    dec = Decoder(buf, codecs=codecs, string_errors=string_errors)
+    dec = Decoder(
+        buf,
+        codecs=codecs,
+        string_errors=string_errors,
+        max_depth=max_depth,
+        zero_value_budget=zero_value_budget,
+    )
     return dec.decode()

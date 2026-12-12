@@ -11,9 +11,11 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,10 +129,41 @@ type Span struct {
 	Steps [2]int
 }
 
+// --- The zero-value budget ---
+
+// Wide300 has 300 int fields, F0 to F299. A slice of zero Wide300 values
+// costs one byte per element and spends 300 slots of a decoder's zero-value
+// budget per element.
+type Wide300 struct {
+	F0, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19                               int
+	F20, F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31, F32, F33, F34, F35, F36, F37, F38, F39                     int
+	F40, F41, F42, F43, F44, F45, F46, F47, F48, F49, F50, F51, F52, F53, F54, F55, F56, F57, F58, F59                     int
+	F60, F61, F62, F63, F64, F65, F66, F67, F68, F69, F70, F71, F72, F73, F74, F75, F76, F77, F78, F79                     int
+	F80, F81, F82, F83, F84, F85, F86, F87, F88, F89, F90, F91, F92, F93, F94, F95, F96, F97, F98, F99                     int
+	F100, F101, F102, F103, F104, F105, F106, F107, F108, F109, F110, F111, F112, F113, F114, F115, F116, F117, F118, F119 int
+	F120, F121, F122, F123, F124, F125, F126, F127, F128, F129, F130, F131, F132, F133, F134, F135, F136, F137, F138, F139 int
+	F140, F141, F142, F143, F144, F145, F146, F147, F148, F149, F150, F151, F152, F153, F154, F155, F156, F157, F158, F159 int
+	F160, F161, F162, F163, F164, F165, F166, F167, F168, F169, F170, F171, F172, F173, F174, F175, F176, F177, F178, F179 int
+	F180, F181, F182, F183, F184, F185, F186, F187, F188, F189, F190, F191, F192, F193, F194, F195, F196, F197, F198, F199 int
+	F200, F201, F202, F203, F204, F205, F206, F207, F208, F209, F210, F211, F212, F213, F214, F215, F216, F217, F218, F219 int
+	F220, F221, F222, F223, F224, F225, F226, F227, F228, F229, F230, F231, F232, F233, F234, F235, F236, F237, F238, F239 int
+	F240, F241, F242, F243, F244, F245, F246, F247, F248, F249, F250, F251, F252, F253, F254, F255, F256, F257, F258, F259 int
+	F260, F261, F262, F263, F264, F265, F266, F267, F268, F269, F270, F271, F272, F273, F274, F275, F276, F277, F278, F279 int
+	F280, F281, F282, F283, F284, F285, F286, F287, F288, F289, F290, F291, F292, F293, F294, F295, F296, F297, F298, F299 int
+}
+
 // M is a convenience alias for building JSON sidecar maps.
 type M = map[string]interface{}
 
 func main() {
+	// "wide300 n" writes make([]Wide300, n) to stdout; see genWide300.
+	if len(os.Args) == 3 && os.Args[1] == "wide300" {
+		n, err := strconv.Atoi(os.Args[2])
+		must(err)
+		must(gob.NewEncoder(os.Stdout).Encode(make([]Wide300, n)))
+		return
+	}
+
 	// Register concrete types that may appear inside interface{} fields.
 	gob.Register(Point{})
 	gob.Register(Leaf{})
@@ -511,7 +544,38 @@ func main() {
 		"type": "custom", "checked_by": "tests/test_interfaces.py", "value": typedKeys(nilKey),
 	})
 
+	// --- The zero-value budget threshold, shared with gobts and gobdotnet ---
+	genWide300(dir, "zero_value_budget_fits", 5156)
+	genWide300(dir, "zero_value_budget_exceeds", 5157)
+
 	fmt.Println("Done generating test data.")
+}
+
+// genWide300 writes make([]Wide300, n), all zero, as a fresh process encodes
+// it: this program runs itself to do it, because type ids are process-wide
+// and this one has used many by now. In a fresh process Wide300 is type 64
+// and []Wide300 type 65, and the stream is three messages:
+//
+//	the []Wide300 definition, a 13-byte body;
+//	the Wide300 definition, a 2,612-byte body;
+//	the value: type id (2 bytes), singleton marker (1), count (3), then one
+//	0 byte per element: n + 6 bytes.
+//
+// The zero-value budget starts at 1,048,576 slots and earns 64 per byte of
+// message body (length prefixes not counted), and each Wide300 spends 300.
+// So n decodes when 300n <= 1,048,576 + 64(13 + 2,612 + n + 6), that is
+// 236n <= 1,048,576 + 64 * 2,631 = 1,216,960, or n <= 5,156.6:
+//
+//	n = 5,156 decodes:  300 * 5,156 = 1,546,800 <= 1,546,944 earned;
+//	n = 5,157 does not: 300 * 5,157 = 1,547,100 >  1,547,008 earned.
+//
+// gobts and gobdotnet decode the same two streams with the same results.
+func genWide300(dir, name string, n int) {
+	self, err := os.Executable()
+	must(err)
+	data, err := exec.Command(self, "wide300", strconv.Itoa(n)).Output()
+	must(err)
+	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_error_handling.py", "count": n})
 }
 
 // quotedKeys returns m with each key quoted by %q, so JSON can carry keys

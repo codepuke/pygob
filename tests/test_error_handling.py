@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import io
+import math
 
 import pytest
 
@@ -22,6 +23,7 @@ from pygob.encoder import Encoder
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobEncodeError
 from pygob.types import GobEncoded, GobStruct, Schema
 from pygob.wire import BOOL, BYTES, COMPLEX, FLOAT, INT, INTERFACE, STRING, UINT
+from tests.conftest import load_testdata
 
 
 # ---------------------------------------------------------------------------
@@ -785,7 +787,7 @@ def test_wide_struct_values_exhaust_the_zero_budget():
     """One 50,000-field definition, then 3-byte values that set no field: each
     would build 50,000 zeros. The budget (1 Mi slots, plus 64 per byte of
     message read) stops the stream after a bounded number of values."""
-    from pygob.decoder import ZERO_BUDGET_PER_BYTE, ZERO_BUDGET_START
+    from pygob.decoder import DEFAULT_ZERO_VALUE_BUDGET, ZERO_BUDGET_START
 
     definition = _wide_body(50_000)
     value = encode_int(_S) + b"\x00"
@@ -796,7 +798,7 @@ def test_wide_struct_values_exhaust_the_zero_budget():
             dec.decode()
             decoded += 1
     # Each value is refused once the slots it needs outnumber those earned.
-    earned = ZERO_BUDGET_START + ZERO_BUDGET_PER_BYTE * (len(definition) + (decoded + 1) * len(value))
+    earned = ZERO_BUDGET_START + DEFAULT_ZERO_VALUE_BUDGET * (len(definition) + (decoded + 1) * len(value))
     assert decoded * 50_000 <= earned < (decoded + 1) * 50_000
     assert decoded < 1_000
 
@@ -808,6 +810,106 @@ def test_wide_struct_elements_exhaust_the_zero_budget():
     data += _value(_S + 1, b"\x00" + encode_uint(2_000) + b"\x00" * 2_000)
     with pytest.raises(GobDecodeError, match="zero-value budget exhausted"):
         Decoder(io.BytesIO(data)).decode()
+
+
+def _message_bodies(data: bytes) -> list[int]:
+    """The body length of each message in *data*, length prefixes not counted."""
+    bodies = []
+    pos = 0
+    while pos < len(data):
+        length, used = decode_uint(data[pos:])
+        bodies.append(length)
+        pos += used + length
+    return bodies
+
+
+def test_zero_value_budget_threshold_is_shared_with_the_other_ports():
+    """Go's make([]Wide300, n), all zero, decodes at n = 5,156 and not at 5,157.
+
+    gobts and gobdotnet decode the same two streams (generated as a fresh Go
+    process writes them) with the same results. The arithmetic is in
+    genWide300 in tests/generate_testdata.go; this checks it against the
+    fixtures: 1 Mi slots plus 64 per byte of message body, 300 per value.
+    """
+    from pygob.decoder import ZERO_BUDGET_START
+
+    fits, spec = load_testdata("zero_value_budget_fits")
+    exceeds, spec_over = load_testdata("zero_value_budget_exceeds")
+    assert (spec["count"], spec_over["count"]) == (5156, 5157)
+    assert _message_bodies(fits) == [13, 2612, 5156 + 6]
+    assert _message_bodies(exceeds) == [13, 2612, 5157 + 6]
+    assert 300 * 5156 <= ZERO_BUDGET_START + 64 * sum(_message_bodies(fits))
+    assert 300 * 5157 > ZERO_BUDGET_START + 64 * sum(_message_bodies(exceeds))
+
+    values = pygob.decode(fits)
+    assert len(values) == 5156
+    assert values[-1].gob_type == "Wide300" and len(values[-1]) == 300
+    assert values[-1].F299 == 0
+    with pytest.raises(GobDecodeError, match=r"zero-value budget exhausted by struct 'Wide300' \(300 fields\).*zero_value_budget"):
+        pygob.decode(exceeds)
+
+
+@pytest.mark.parametrize("rate", [65, 64.5, math.inf])
+def test_zero_value_budget_can_be_raised(rate):
+    """A higher rate, or math.inf, accepts what the default refuses."""
+    exceeds, _ = load_testdata("zero_value_budget_exceeds")
+    assert len(pygob.decode(exceeds, zero_value_budget=rate)) == 5157
+    assert len(Decoder(io.BytesIO(exceeds), zero_value_budget=rate).decode()) == 5157
+
+
+def test_zero_value_budget_can_be_lowered():
+    """A lower rate refuses less; 0 leaves the 1 Mi floor alone."""
+    fits, _ = load_testdata("zero_value_budget_fits")
+    with pytest.raises(GobDecodeError, match=r"plus 63 per byte read"):
+        pygob.decode(fits, zero_value_budget=63)
+    # With nothing earned per byte, 1,048,576 // 300 = 3,495 values fit.
+    wide = _define(_S, _wire_struct("Wide300", _S, [(f"F{i}", INT) for i in range(300)]))
+    wide += _define(_S + 1, _wire_slice(_S + 1, _S))
+    for count, ok in [(3495, True), (3496, False)]:
+        data = wide + _value(_S + 1, b"\x00" + encode_uint(count) + b"\x00" * count)
+        if ok:
+            assert len(pygob.decode(data, zero_value_budget=0)) == count
+        else:
+            with pytest.raises(GobDecodeError, match=r"1,048,576 plus 0 per byte read"):
+                pygob.decode(data, zero_value_budget=0)
+
+
+def test_unlimited_zero_value_budget_counts_nothing():
+    """math.inf skips the check rather than doing arithmetic with infinity."""
+    fits, _ = load_testdata("zero_value_budget_fits")
+    dec = Decoder(io.BytesIO(fits), zero_value_budget=math.inf)
+    dec.decode()
+    assert dec._zero_budget == 1 << 20
+
+
+@pytest.mark.parametrize(
+    "rate,error",
+    [
+        (-1, ValueError),
+        (-0.5, ValueError),
+        (-math.inf, ValueError),
+        (math.nan, ValueError),
+        ("64", TypeError),
+        (None, TypeError),
+        (True, TypeError),
+    ],
+)
+def test_zero_value_budget_rejects_bad_rates(rate, error):
+    """Negative rates and NaN are argument errors, as is anything not a number."""
+    with pytest.raises(error, match="zero_value_budget"):
+        Decoder(io.BytesIO(b""), zero_value_budget=rate)
+    with pytest.raises(error, match="zero_value_budget"):
+        pygob.decode(b"", zero_value_budget=rate)
+
+
+def test_decode_accepts_max_depth():
+    """decode() passes max_depth to its Decoder."""
+    from pygob.types import SliceOf
+
+    nested = pygob.encode([[1]], elem_type=SliceOf(INT))   # [][]int: two levels
+    assert pygob.decode(nested, max_depth=2) == [[1]]
+    with pytest.raises(GobDecodeError, match=r"max_depth \(1\)"):
+        pygob.decode(nested, max_depth=1)
 
 
 def test_wide_struct_values_that_carry_data_decode():

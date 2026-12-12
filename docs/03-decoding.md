@@ -90,19 +90,37 @@ Every count and length in a gob stream comes from the stream, so the decoder
 treats none of them as a promise. A slice that claims a billion elements in a
 ten-byte message fails when the bytes run out, without allocating anything for
 the elements that are not there; a message is read in bounded chunks, so a
-forged length costs only what actually arrives. Messages of 1 GiB or more are
-refused outright, as `encoding/gob` refuses them. Type ids outside Go's `int32`
+forged length costs only what actually arrives. Type ids outside Go's `int32`
 range, a type defined twice, and struct field numbers past the last field are
-all rejected rather than wrapped or skipped.
+all rejected rather than wrapped or skipped. Every limit raises
+`GobDecodeError`.
 
-Nesting is bounded too. A self-referential type such as `type S []S` lets a
-stream nest one level per byte, so `Decoder` stops at `max_depth` levels
-(structs, slices, arrays, maps and interfaces each count one) and raises
-`GobDecodeError`:
+### Limits
+
+| Limit | pygob | Option |
+|---|---|---|
+| Message size | A body of 1 GiB or more is refused. Go's own cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit). | none |
+| Nesting depth | 10,000 levels, and Python's recursion limit, which usually binds first | `max_depth` |
+| Zero-value budget | 1 Mi (1,048,576) struct field slots, plus 64 per byte of message body | `zero_value_budget` |
+| Interface type name | 1,024 bytes, as in Go | none |
+| Type IDs | Go's `int32` range; a stream defines its own types from 64 up, as Go does | none |
+| Counts and lengths | Checked against the bytes present, never allocated ahead | none |
+| Strings | Valid UTF-8 | `string_errors` (see above) |
+
+`Decoder` takes every option, and so does `decode()`.
+
+### Nesting depth
+
+A self-referential type such as `type S []S` lets a stream nest one level per
+byte, so `Decoder` stops at `max_depth` levels (structs, slices, arrays, maps
+and interfaces each count one):
 
 ```python
+import io
+import pygob
 from pygob import Decoder
 
+f = io.BytesIO(pygob.encode([1, 2, 3]))
 dec = Decoder(f, max_depth=100)   # the default is 10,000
 ```
 
@@ -112,14 +130,41 @@ default limit decoding stops roughly 400 to 500 levels down. That too surfaces
 as `GobDecodeError`, never as `RecursionError`. To decode legitimately deeper
 data, raise both limits.
 
+### The zero-value budget
+
 A struct value holds a zero for every field its type declares, sent or not, as
 in Go, and those zeros cost work and memory that the stream does not pay for in
 bytes. A stream could define a struct of 50,000 fields once and then send
 thousands of three-byte values that set none of them. So each `Decoder` keeps a
-budget of field slots, a constant rather than an option: it starts at 1 Mi
-(1,048,576), every message read adds 64 per byte, and every struct value
-decoded spends its declared field count. A stream that overdraws it raises
-`GobDecodeError`. Real data stays far inside it: a slice of 10,000 values of a
-300-field struct with two small fields set in each uses about a third of its
-budget. Only values that are almost entirely zero, averaging less than one
-byte per 64 declared fields beyond the first million slots, reach the limit.
+zero-value budget of struct field slots. It starts at 1 Mi (1,048,576), every
+message read adds 64 slots per byte of its body (the length prefix does not
+count), and every struct value decoded spends its declared field count. A
+stream that overdraws it raises `GobDecodeError`, whose message names the
+option.
+
+The rule, then: the struct values in a stream may declare, between them,
+1 Mi fields plus 64 for every byte of the stream. A struct value that takes
+at least one byte per 64 declared fields pays for itself; only values that are
+almost entirely zero draw on the 1 Mi. For example, Go's
+`make([]Wide300, n)`, a slice of all-zero values of a 300-field struct, costs
+one byte per element: with `n` = 5,156 (a 7.6 KB stream) it decodes, and with
+5,157 it is refused. gobts and gobdotnet draw the line at the same element. A
+`Wide300` with two small fields set takes at least five bytes, which earn 320
+slots, so a slice of those decodes at any length.
+
+`zero_value_budget` sets the slots earned per byte. Raise it for data you
+trust to be sparse, set it to `0` to allow only the 1 Mi, or pass `math.inf`
+to turn the check off:
+
+```python
+import math
+import pygob
+
+data = pygob.encode([1, 2, 3])
+pygob.decode(data, zero_value_budget=1024)
+pygob.decode(data, zero_value_budget=math.inf)
+```
+
+A negative value or NaN raises `ValueError`. Each slot costs Python some tens
+of bytes of memory, so at the default rate a stream can make the decoder hold
+a few kilobytes for each byte it sends: linear in the input, but large.

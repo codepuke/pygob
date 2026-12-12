@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
@@ -44,21 +45,24 @@ from pygob.wire import (
     decode_wire_type,
 )
 
-#: Largest message body the decoder accepts, in bytes.  encoding/gob refuses
-#: messages of 1 GiB or more; so does pygob.
+#: Message bodies must be shorter than this many bytes.  encoding/gob's own
+#: cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit); pygob, like the other
+#: ports, stops at 1 GiB.
 MAX_MESSAGE_SIZE = 1 << 30
 
 #: Default limit on how deeply values may nest (see ``Decoder(max_depth=...)``).
 DEFAULT_MAX_DEPTH = 10_000
 
-#: Every struct value the decoder builds holds a zero value for each field
-#: its type declares, sent or not, as in Go.  A stream can declare a struct
-#: of many fields and then send many values that set none of them, a byte or
-#: two each, so the work done is bounded by a budget of field slots: it
-#: starts at ZERO_BUDGET_START, every message read adds ZERO_BUDGET_PER_BYTE
-#: per byte, and every struct value decoded spends its declared field count.
+#: The zero-value budget.  Every struct value the decoder builds holds a zero
+#: value for each field its type declares, sent or not, as in Go.  A stream
+#: can declare a struct of many fields and then send many values that set
+#: none of them, a byte or two each, so the work done is bounded by a budget
+#: of field slots: it starts at ZERO_BUDGET_START, every message read adds
+#: ``zero_value_budget`` (DEFAULT_ZERO_VALUE_BUDGET unless the Decoder is told
+#: otherwise) per byte of its body, and every struct value decoded spends its
+#: declared field count.
 ZERO_BUDGET_START = 1 << 20
-ZERO_BUDGET_PER_BYTE = 64
+DEFAULT_ZERO_VALUE_BUDGET = 64
 
 # The lowest type ID a stream may define; IDs below it are gob's own.
 _FIRST_DEFINABLE_ID = 64
@@ -72,6 +76,19 @@ _READ_CHUNK = 1 << 20
 
 #: The values ``Decoder(string_errors=...)`` accepts.
 STRING_ERRORS = ("strict", "replace", "surrogateescape")
+
+
+def _check_zero_value_budget(rate: Any) -> float:
+    """Return *rate* if it is a valid ``zero_value_budget``, else raise."""
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+        raise TypeError(
+            f"zero_value_budget must be a number, got {type(rate).__name__}"
+        )
+    if math.isnan(rate) or rate < 0:
+        raise ValueError(
+            f"zero_value_budget must be 0 or more (math.inf turns the check off), got {rate!r}"
+        )
+    return rate
 
 
 def _read_string_strict(cur: BufferReader) -> str:
@@ -126,6 +143,16 @@ class Decoder:
     ``"surrogateescape"`` keeps every byte, as Python's ``os.fsdecode`` does,
     so the string re-encodes to the same bytes; ``"replace"`` puts U+FFFD in
     place of each invalid sequence, losing the bytes.
+
+    *zero_value_budget* bounds the zero values a stream can make the decoder
+    build without paying for them in bytes.  A struct value holds a zero for
+    every field its type declares, sent or not, as in Go, so each struct
+    value spends its declared field count from a budget that starts at 1 Mi
+    (1,048,576) and earns *zero_value_budget* slots for every byte of every
+    message body read.  The default, 64, refuses only streams whose struct
+    values average less than one byte per 64 declared fields beyond the first
+    1 Mi.  ``0`` leaves the 1 Mi floor alone, and ``math.inf`` turns the check
+    off.  A negative value or NaN raises ``ValueError``.
     """
 
     def __init__(
@@ -135,12 +162,14 @@ class Decoder:
         codecs: "dict[str, Codec] | None" = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
         string_errors: str = "strict",
+        zero_value_budget: float = DEFAULT_ZERO_VALUE_BUDGET,
     ) -> None:
         if string_errors not in STRING_ERRORS:
             raise ValueError(
                 f"string_errors must be 'strict', 'replace' or 'surrogateescape', "
                 f"got {string_errors!r}"
             )
+        _check_zero_value_budget(zero_value_budget)
         self._stream = stream
         self._scalar_readers = dict(_SCALAR_READERS)
         if string_errors != "strict":
@@ -180,8 +209,13 @@ class Decoder:
         # Zero-value templates for decoded structs, built once per struct type
         # ID: the immutable zeros, and the fields that need a fresh [] or {}.
         self._templates: dict[int, tuple[dict[str, Any], list[tuple[str, type]]]] = {}
-        # Field slots struct values may still fill (see ZERO_BUDGET_START).
-        self._zero_budget = ZERO_BUDGET_START
+        # The zero-value budget (see ZERO_BUDGET_START): the field slots struct
+        # values may still fill, and the slots each message byte earns.  An
+        # unlimited rate is None, and then nothing is counted at all.
+        self._zero_budget: float = ZERO_BUDGET_START
+        self._zero_rate: float | None = (
+            None if math.isinf(zero_value_budget) else zero_value_budget
+        )
         # The message being decoded.  A value that holds an interface can
         # continue into later messages, so this is shared, not per message.
         self._cur = BufferReader()
@@ -278,7 +312,8 @@ class Decoder:
             raise GobDecodeError(
                 f"unexpected EOF: message of {count} bytes ends after {len(body)}"
             )
-        self._zero_budget += ZERO_BUDGET_PER_BYTE * count
+        if self._zero_rate is not None:
+            self._zero_budget += self._zero_rate * count
         return body
 
     def _read_upto(self, n: int) -> bytes:
@@ -497,17 +532,19 @@ class Decoder:
         Reads delta-encoded field numbers until a zero delta terminates the
         struct.  Fields not present in the stream get Python zero values,
         copied from the type's template; each costs a slot of the zero-value
-        budget (see ``ZERO_BUDGET_START``).
+        budget (see ``ZERO_BUDGET_START``) unless that is unlimited.
         """
         fields = struct_t.fields
-        self._zero_budget -= len(fields)
-        if self._zero_budget < 0:
-            raise GobDecodeError(
-                f"zero-value budget exhausted by struct {struct_t.common.name!r} "
-                f"({len(fields)} fields): the stream's struct values declare more "
-                f"fields than {ZERO_BUDGET_START:,} plus {ZERO_BUDGET_PER_BYTE} per "
-                "byte read allow, so it is refused as an amplification attack"
-            )
+        if self._zero_rate is not None:
+            self._zero_budget -= len(fields)
+            if self._zero_budget < 0:
+                raise GobDecodeError(
+                    f"zero-value budget exhausted by struct {struct_t.common.name!r} "
+                    f"({len(fields)} fields): the stream's struct values declare more "
+                    f"fields than {ZERO_BUDGET_START:,} plus {self._zero_rate:g} per "
+                    "byte read allow; pass a larger zero_value_budget to Decoder or "
+                    "decode() to accept it, or math.inf to turn the check off"
+                )
         template = self._templates.get(type_id)
         if template is None:
             template = self._struct_template(type_id, struct_t)
