@@ -11,11 +11,11 @@ Working log for `pygob`. Claude Code reads this at the start of each session and
 
 ## Current state
 
-**Status:** Ready for v0.1.0. Cross-port decisions D1-D7, D9 and D10 (Session 2) and the round-2 review spec (Session 3) implemented; CHANGELOG.md has the v0.1.0 entry. Not tagged: the lead tags and releases.
-**Last session:** 2026-12-11 (Session 3), the round-2 review spec. See the handoff entry below.
+**Status:** Ready for v0.2.0. Round-3 rulings (N1, N2, N4, N5, N8, N10; N3 closed without code) implemented on top of v0.1.0; pyproject says 0.2.0 and CHANGELOG.md has the v0.2.0 entry. Not tagged, no release assets built: the lead tags, builds and releases.
+**Last session:** 2026-12-11 (Session 4), the round-3 rulings. See the handoff entry below.
 **Branch:** main (commits not pushed; the lead reviews and pushes).
 
-**Next session:** Pick from the open items in "Discovered work" (7, 10, 11).
+**Next session:** No open items in "Discovered work". CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
 
 ---
 
@@ -51,11 +51,13 @@ Resolved: CLAUDE.md, README, PRD.md (since deleted) and `wire.py` say 64, and wh
 
 CLAUDE.md says user type IDs start at 65 "(Go's firstUserId constant)". Go's `const firstUserId = 64`, and its decoder rejects definitions below 64; pygob's decoder now does too. The encoder's start at 65 is harmless.
 
-### 7. A collection that contains itself cannot be re-encoded
+### 7. RESOLVED (`c2c61f3`, N2) A collection that contains itself cannot be re-encoded
+Resolved: `SliceOf`, `ArrayOf` and `MapOf` (values) take a zero-argument callable, resolved once on first use, so a descriptor can refer to itself (`S: SliceOf = SliceOf(lambda: S)`). The decoder builds one descriptor per type ID, cached, with self-references for cyclic types, and the encoder reserves a collection's ID when its element leads back to it. Equality, hashing and repr are cycle-safe. Checked against Go both ways for `S []S`, `M map[string]M`, `A [2][]A` and a struct holding all three.
+
 Go's `type S []S` (or a map of itself) decodes, but with no struct in the loop the decoded `SliceOf` refers to the recursion by the source stream's type ID, which means nothing to another stream, so encoding raises `GobEncodeError` (documented in docs/08). Fixing it needs a descriptor that can refer to itself, such as a named `SliceOf`.
 
-### 8. PARTLY RESOLVED (`787aed1`, P5) Decoded interface values lose their Go type name
-Resolved for structs: a struct decoded from an interface keeps `go_name`, which the encoder sends back, so a decoded struct with interface fields holding structs re-encodes as it came. Still open for any other value (an `int`, a slice, a map), which decodes to the plain value; the round-2 spec keeps that.
+### 8. RESOLVED (`787aed1`, P5; `74eb0ab`, N1) Decoded interface values lose their Go type name
+Resolved by N1: `wrap_interfaces=True` on `Decoder` and `decode()` decodes every non-nil interface value to `GobInterface(name as sent, descriptor, value)`. Before that, resolved for structs only: a struct decoded from an interface keeps `go_name`, which the encoder sends back, so a decoded struct with interface fields holding structs re-encodes as it came. Still open for any other value (an `int`, a slice, a map), which decodes to the plain value; the round-2 spec keeps that.
 
 The decoder returns the plain value, so a decoded struct whose interface field held an `int` (or an unregistered struct) cannot be re-encoded without wrapping the value in `GobInterface` again (documented). An opt-in decoder mode that returns `GobInterface` for interface values would make that round trip lossless; it changes what users see, so it needs a decision.
 
@@ -64,12 +66,14 @@ Resolved: the rate is the `zero_value_budget` option of `Decoder` and `decode()`
 
 With 64 slots per byte, a struct value must average at least one byte per 64 declared fields once the first 1 Mi slots are spent. 100,000 values of a 300-field struct with one small field set (about 4 bytes each) exceed it. Each slot also costs about 45 bytes of memory in Python, so the worst case is about 3 KB per input byte: linear, as intended, but large. The constants are shared across ports (D1); revisit only together.
 
-### 10. PARTLY RESOLVED (`c457f4a`, Py6) `Typing :: Typed` without `py.typed`
-The classifier is gone, so pyproject no longer claims what the wheel does not ship. The rest stays open: fix the annotations, then add `py.typed` and the classifier back.
+### 10. RESOLVED (`c457f4a`, Py6; `aa9c926`, N5) `Typing :: Typed` without `py.typed`
+Resolved: `mypy --strict` passes over `pygob/` (configured in pyproject, run by `tests/test_typing.py` and so by CI), the wheel ships `py.typed`, and the classifier is back. `pygob.FieldType` names every field type descriptor.
 
 `pyproject.toml` claimed `Typing :: Typed`, but the wheel ships no `py.typed` marker, so type checkers ignore pygob's annotations. mypy (not configured for the project) reports 9 errors in `encoder.py` and `types.py`, mostly field-descriptor parameters annotated `int | Schema` that take every descriptor; ruff is not configured either. Fix the annotations, then add the marker.
 
-### 11. Interface values that are not structs still need a wrapper to re-encode
+### 11. RESOLVED (`74eb0ab`, N1) Interface values that are not structs still need a wrapper to re-encode
+Resolved: decode with `wrap_interfaces=True` and every interface value comes back as a `GobInterface` that re-encodes as it came, including a top-level `any` holding a struct, which Go refused before.
+
 Item 8's remainder, kept apart because the spec settled structs only. The README and docs/02 say so. An opt-in `GobInterface`-returning decode mode is the likely fix; it needs a cross-port decision.
 
 ---
@@ -83,7 +87,7 @@ Item 8's remainder, kept apart because the spec settled structs only. The README
 - **2026-12-11 — Struct end, element start.** As in encoding/gob, the end of a message ends a struct even without its 0 terminator. But no element of a slice, array or map may start at the end of a message (no encoder writes one there), which bounds elements by bytes even for empty structs.
 - **2026-12-11 — Stricter than Go on wireTypes.** A wireType must define exactly one type; Go silently picks one of several. No encoder writes more than one.
 - **2026-12-11 — The encoder sends definitions ahead, not inline.** Go writes a new concrete type's definition inside the value and splits the value across messages or chunks. pygob instead sends every definition the value needs as its own message before the value message (which it writes only once complete). Go's decoder accepts any number of definitions before a value, so the output is valid gob and an interface value's byte count is exact.
-- **2026-12-11 (S2) — D4: only keys are frozen.** Map keys decode in hashable form at any depth; structs elsewhere, including a map's values, stay `GobStruct`. A key holding a slice or a map (which Go forbids) is a `GobDecodeError`. A frozen struct's array field that was not sent is `()`, the zero list turned into a tuple. `FrozenGobStruct` and `GobStruct` are siblings under `GobStructBase` and compare equal on type name and fields.
+- **2026-12-11 (S2) — D4: only keys are frozen.** Map keys decode in hashable form at any depth; structs elsewhere, including a map's values, stay `GobStruct`. A key holding a slice or a map (which Go forbids) is a `GobDecodeError`. A frozen struct's array field that was not sent was `()`, the zero list turned into a tuple; since N4 (S4) it is `None`, as everywhere. `FrozenGobStruct` and `GobStruct` are siblings under `GobStructBase` and compare equal on type name and fields.
 - **2026-12-11 (S2) — D3: strict by default.** `string_errors="replace"` can collapse distinct keys (documented with the other collapses); the encoder always encodes with `surrogateescape`, and a lone surrogate no byte escapes to is a `GobEncodeError`.
 - **2026-12-11 (S2) — D1: the budget counts message bodies.** "64 × its byte length" is taken as the body length, without the length prefix, for every message, type definitions included; definitions inside an interface value are part of their message. pygob has no rollback after an incomplete value, so nothing restores the budget. A zero template is cached only once every field type is defined.
 - **2026-12-11 (S2) — D2: names are the caller's.** `GobInterface` does not guess Go names from Python types (an `int` could be `int`, `int64` or `time.Duration`); a bare scalar in an interface is a `GobEncodeError` that shows the wrapper. A non-struct value inside an interface is written as a singleton (delta 0, then the value, zero or not), as Go's `encodeSingle` does. `encode_interface()` was removed outright: nothing was ever released.
@@ -96,6 +100,11 @@ Item 8's remainder, kept apart because the spec settled structs only. The README
 - **2026-12-11 (S3) — P8: the kind parameter is `marshaler_type`.** The spec says "kind"; `Codec` already called it `marshaler_type`, so `register_codec` takes the same name, defaulting to `"gob"` and checked against the three kinds.
 - **2026-12-11 (S3) — SemanticType decode stays manual.** The decoder has nothing to call `SemanticType.decode` on (the wire carries no named type), so the docs say to call it. The examples gained a member for Go's zero value: with `zero=Status.active`, encoding `Status.active` sent nothing and Go read `""`.
 - **2026-12-11 (S3) — Docs blocks run.** `tests/test_docs.py` runs every ```python block of the README and docs/, each in a fresh module, in a directory holding the files the examples open.
+- **2026-12-11 (S4) — N4: an absent array is `None`.** Go leaves out an array field only for a nil `*[N]T`, so it decodes to `None` (it was `[]`, which could not be re-encoded), in plain and frozen structs alike. Arrays must have exactly their type's length everywhere; a top-level array of the wrong length is refused before any definition is written. Breaking, so v0.2.0.
+- **2026-12-11 (S4) — N2: lazy collection descriptors.** The element (or map value) of `SliceOf`/`ArrayOf`/`MapOf` may be a zero-argument callable, called once on first read of `elem_type`/`val_type` (properties, still assignable). A class is rejected with `TypeError` rather than called. Map keys stay eager: a key can lead back to its map only through a struct, whose `Schema` already breaks the cycle. Equality tracks the pairs under comparison, hashing unrolls four levels, repr prints a recursion as `...`. The decoder's per-type-ID descriptor cache replaces `_schemas`; a failed build rolls back every entry it added, and a type the stream never defined is a `GobDecodeError` (it used to leave the bare ID in the schema). The encoder identifies a cyclic collection by reference (kept alive in `_cyclic`) and gives it an ID on re-entry, as Go does.
+- **2026-12-11 (S4) — N1: `wrap_interfaces`, off by default.** The wrapper holds the name as sent and the decoder's cached descriptor (a struct's is its `gob_schema`); the inner struct keeps `go_name`. A nil interface stays `None`. With the option on, an interface whose concrete type ID is 8 (the interface type itself; no Go encoder writes one) is a `GobDecodeError`; unwrapped it still decodes as before. The `interface_wrapped` fixture is written by a fresh child process of the generator (`fresh interface_wrapped`), so `time.Time` travels named and no other fixture's IDs move; it is `custom`, checked by `tests/test_wrap_interfaces.py`.
+- **2026-12-11 (S4) — N3: closed without code.** Per-type zero templates exist since D1: `Decoder._struct_template` (decoder.py:694-718) builds and caches the shared zeros and the slice and map factories, `_zero_value_for` (:720) gives each field's zero, and `_decode_struct` (:569-575) copies the template with `dict(zeros)` and a fresh `[]`/`{}` per mutable field. Every shared zero is immutable (numbers, strings, `None`), absent structs and arrays are `None`, so templates never nest, and N4 adds nothing mutable. The one remaining cost, a slot per declared field per value, goes only with a shared-template overlay, which D1 rejected; no benchmark.
+- **2026-12-11 (S4) — N10: CI.** `.github/workflows/test.yml`: push and pull_request to main, ubuntu-latest, Go 1.27.x, uv 0.13.13 with Python 3.10; gofmt and vet over `tests/`, a check that regenerating fixtures changes none, a go_verify warm-up, then `uv run --locked pytest` (which runs mypy). setup-uv is pinned by commit SHA, as gobts pins setup-bun. `.github` is kept out of the sdist.
 - **2026-12-11 — Codec failures are decode errors.** An exception other than `GobError` from a registered codec surfaces as `GobDecodeError` with the original chained as `__cause__`.
 
 ---
@@ -170,3 +179,22 @@ New fixtures (generated, deterministic; existing fixtures unchanged): `marshaler
 New fixtures (generated; existing fixtures unchanged): `zero_value_budget_fits`, `zero_value_budget_exceeds`, `interface_go_names`, `marshaler_unnamed`. New `go_verify` case `any_slice_stream` and type `PtrPoint` (`gob.Register(&PtrPoint{})`). New test file `test_docs.py`. Suite: 1015 passed (`uv run pytest`), about 6 s; mypy and ruff report what they did after Session 2.
 
 **Left:** "Discovered work" items 7, 10 (annotations and `py.typed`) and 11. Tag, push and release are the lead's.
+
+---
+
+### 2026-12-11 (Session 4)
+
+**Summary:** Implemented the round-3 rulings assigned to pygob, in the order N5, N4, N2, N1, N10, N8, and closed N3. N5: `mypy --strict` passes (configured in pyproject, run by a test), `py.typed` ships, `Typing :: Typed` is back, `FieldType` is exported. N4: an absent array field decodes to `None`, and arrays of the wrong length are refused everywhere. N2: collection descriptors can refer to themselves through a callable, the decoder builds them for cyclic types, and the encoder writes them, so Go's `S []S`, `M map[string]M` and `A [2][]A` round-trip. N1: `wrap_interfaces=True` keeps every interface value's Go name. N10: a GitHub Actions workflow. N8: version 0.2.0, install snippets at v0.2.0, a v0.2.0 CHANGELOG section with the breaking changes. N3: no code, closed in the decisions log.
+
+**Done:**
+- `aa9c926` Type-check pygob with mypy --strict and ship py.typed (N5)
+- `994aa98` Decode an absent array field to None; check array lengths everywhere (N4)
+- `c2c61f3` Encode collections that contain themselves (N2)
+- `74eb0ab` Add wrap_interfaces: keep every interface value's Go name (N1)
+- `2b52b6f` Add CI: Go checks, fixture freshness and the test suite (N10)
+- `95875e2` Prepare v0.2.0: version, install snippets, CHANGELOG (N8)
+- this file
+
+New fixtures (generated, deterministic; existing fixtures unchanged): `array_absent`, `recursive_collections`, `interface_wrapped` (from a fresh child process), `map_any_distinct_keys`. The generator's Go alias `M` is now `J`, freeing `M` for `type M map[string]M`. New `go_verify` cases `array_absent_stream` and `recursive_collections_stream`, and registrations for `Celsius`, `time.Time`, `map[string]interface{}`, `S`, `M`, `A`. New test files: `test_typing.py`, `test_arrays.py`, `test_recursive_collections.py`, `test_wrap_interfaces.py`. Suite: 1099 passed (`uv run --locked pytest`, about 20 s, also on Python 3.14); `uv run mypy` clean; ruff 99 findings, down from 103, none new.
+
+**Left:** Nothing from the rulings. Tag, push, release assets and the first CI run are the lead's.
