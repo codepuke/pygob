@@ -11,11 +11,11 @@ Working log for `pygob`. Claude Code reads this at the start of each session and
 
 ## Current state
 
-**Status:** Ready for v0.1.0. Cross-port decisions D1-D7, D9 and D10 implemented (2026-12-11); CHANGELOG.md has the v0.1.0 entry. Not tagged: the lead tags and releases.
-**Last session:** 2026-12-11 (Session 2) — the cross-port decisions. See the handoff entry below.
+**Status:** Ready for v0.1.0. Cross-port decisions D1-D7, D9 and D10 (Session 2) and the round-2 review spec (Session 3) implemented; CHANGELOG.md has the v0.1.0 entry. Not tagged: the lead tags and releases.
+**Last session:** 2026-12-11 (Session 3), the round-2 review spec. See the handoff entry below.
 **Branch:** main (commits not pushed; the lead reviews and pushes).
 
-**Next session:** Pick from the open items in "Discovered work" (7 onward).
+**Next session:** Pick from the open items in "Discovered work" (7, 10, 11).
 
 ---
 
@@ -54,14 +54,23 @@ CLAUDE.md says user type IDs start at 65 "(Go's firstUserId constant)". Go's `co
 ### 7. A collection that contains itself cannot be re-encoded
 Go's `type S []S` (or a map of itself) decodes, but with no struct in the loop the decoded `SliceOf` refers to the recursion by the source stream's type ID, which means nothing to another stream, so encoding raises `GobEncodeError` (documented in docs/08). Fixing it needs a descriptor that can refer to itself, such as a named `SliceOf`.
 
-### 8. Decoded interface values lose their Go type name
+### 8. PARTLY RESOLVED (`787aed1`, P5) Decoded interface values lose their Go type name
+Resolved for structs: a struct decoded from an interface keeps `go_name`, which the encoder sends back, so a decoded struct with interface fields holding structs re-encodes as it came. Still open for any other value (an `int`, a slice, a map), which decodes to the plain value; the round-2 spec keeps that.
+
 The decoder returns the plain value, so a decoded struct whose interface field held an `int` (or an unregistered struct) cannot be re-encoded without wrapping the value in `GobInterface` again (documented). An opt-in decoder mode that returns `GobInterface` for interface values would make that round trip lossless; it changes what users see, so it needs a decision.
 
-### 9. The zero-value budget can refuse very sparse wide data
+### 9. RESOLVED (`ac7345a`, P3) The zero-value budget can refuse very sparse wide data
+Resolved: the rate is the `zero_value_budget` option of `Decoder` and `decode()` (default 64; `math.inf` turns the check off; `0` leaves the 1 Mi floor), and the error names it. The rule is unchanged and shared with gobts and gobdotnet, which refuse the same `make([]Wide300, 5157)` stream.
+
 With 64 slots per byte, a struct value must average at least one byte per 64 declared fields once the first 1 Mi slots are spent. 100,000 values of a 300-field struct with one small field set (about 4 bytes each) exceed it. Each slot also costs about 45 bytes of memory in Python, so the worst case is about 3 KB per input byte: linear, as intended, but large. The constants are shared across ports (D1); revisit only together.
 
-### 10. `Typing :: Typed` without `py.typed`
-`pyproject.toml` claims `Typing :: Typed`, but the wheel ships no `py.typed` marker, so type checkers ignore pygob's annotations. mypy (not configured for the project) reports 9 errors in `encoder.py` and `types.py`, mostly field-descriptor parameters annotated `int | Schema` that take every descriptor; ruff is not configured either. Fix the annotations, then add the marker.
+### 10. PARTLY RESOLVED (`c457f4a`, Py6) `Typing :: Typed` without `py.typed`
+The classifier is gone, so pyproject no longer claims what the wheel does not ship. The rest stays open: fix the annotations, then add `py.typed` and the classifier back.
+
+`pyproject.toml` claimed `Typing :: Typed`, but the wheel ships no `py.typed` marker, so type checkers ignore pygob's annotations. mypy (not configured for the project) reports 9 errors in `encoder.py` and `types.py`, mostly field-descriptor parameters annotated `int | Schema` that take every descriptor; ruff is not configured either. Fix the annotations, then add the marker.
+
+### 11. Interface values that are not structs still need a wrapper to re-encode
+Item 8's remainder, kept apart because the spec settled structs only. The README and docs/02 say so. An opt-in `GobInterface`-returning decode mode is the likely fix; it needs a cross-port decision.
 
 ---
 
@@ -80,6 +89,13 @@ With 64 slots per byte, a struct value must average at least one byte per 64 dec
 - **2026-12-11 (S2) — D2: names are the caller's.** `GobInterface` does not guess Go names from Python types (an `int` could be `int`, `int64` or `time.Duration`); a bare scalar in an interface is a `GobEncodeError` that shows the wrapper. A non-struct value inside an interface is written as a singleton (delta 0, then the value, zero or not), as Go's `encodeSingle` does. `encode_interface()` was removed outright: nothing was ever released.
 - **2026-12-11 (S2) — D7: the time codec is exact.** It accepts exactly Go's version 1 (15 bytes) and version 2 (16 bytes) encodings; offset -60 minutes means UTC as in Go. A well-formed time Python cannot hold (offset of 24 h or more, year outside 1-9999, nanoseconds out of range) stays a `GobEncoded`, via `Unrepresentable`, which custom codecs may raise too.
 - **2026-12-11 (S2) — D10: Go module under `tests/`.** Module `github.com/codepuke/pygob/tests`, `go 1.21` kept; commands run with `go -C tests`. Install docs use git URLs at the tag; the wheel and sdist are built for the release but nothing is published.
+- **2026-12-11 (S3) — P3: the shared threshold stream.** `make([]Wide300, N)` of a 300-field struct, all zero, as the top-level value. Its three messages are the slice definition (13-byte body), the struct definition (2,612) and the value (N + 6), so N values are allowed iff 300N <= 1,048,576 + 64(2,631 + N), that is 236N <= 1,216,960: N = 5,156 decodes (1,546,800 <= 1,546,944) and 5,157 does not (1,547,100 > 1,547,008). The generator writes both from a child process of its own, so Wide300 gets IDs 64 and 65 as in a fresh Go program and no other fixture's IDs move; the files are byte-identical to gobts's and gobdotnet's.
+- **2026-12-11 (S3) — P3: the option is a rate.** `zero_value_budget` is the per-byte rate; the 1 Mi floor is fixed. A `bool` or other non-number is a `TypeError`, a negative rate or NaN a `ValueError`; `math.inf` skips the accounting entirely.
+- **2026-12-11 (S3) — P5: the bare name is the last resort.** The encoder names a struct in an interface by its `go_name`, then the `Encoder.register` name for its schema's name, then the schema's bare name; it used to raise for an unregistered struct. Only an empty name raises. `@gobstruct` no longer registers classes (its registry is gone), and `go_name` is not a constructor argument: it is set by the decoder, or assigned on a `GobStruct`.
+- **2026-12-11 (S3) — P5: interface names are strict UTF-8.** A concrete type name that is not UTF-8 is a `GobDecodeError`, as a type definition's name is; `string_errors` applies to string values only.
+- **2026-12-11 (S3) — P8: the kind parameter is `marshaler_type`.** The spec says "kind"; `Codec` already called it `marshaler_type`, so `register_codec` takes the same name, defaulting to `"gob"` and checked against the three kinds.
+- **2026-12-11 (S3) — SemanticType decode stays manual.** The decoder has nothing to call `SemanticType.decode` on (the wire carries no named type), so the docs say to call it. The examples gained a member for Go's zero value: with `zero=Status.active`, encoding `Status.active` sent nothing and Go read `""`.
+- **2026-12-11 (S3) — Docs blocks run.** `tests/test_docs.py` runs every ```python block of the README and docs/, each in a fresh module, in a directory holding the files the examples open.
 - **2026-12-11 — Codec failures are decode errors.** An exception other than `GobError` from a registered codec surfaces as `GobDecodeError` with the original chained as `__cause__`.
 
 ---
@@ -131,3 +147,26 @@ New fixtures (generated by `tests/generate_testdata.go`, deterministic; existing
 New fixtures (generated, deterministic; existing fixtures unchanged): `marshaler_events`, `map_struct_key`, `map_unnamed_struct_key`, `map_array_key`, `map_uuid_key`, `map_time_key`, `map_interface_key`, `map_invalid_utf8_keys`, `map_nil_interface_key`. New `go_verify` cases: `node_stream`, `tree_stream`, `ping_stream`, `event_stream`, `map_string_int_quoted`, the six `map_*_key` cases, `container_stream`, `any_stream`, `map_any_int`. New test files: `test_marshalers.py`, `test_map_keys.py`, `test_strings.py`, `test_interfaces.py`. Suite: 920 passed (`uv run pytest`), about 6 s. Release assets (wheel and sdist, from `uv build`) are in the session scratchpad, smoke-tested from scratch venvs: the wheel, the sdist, `pip install git+file://<clone>@v0.1.0` and `uv add git+file://<clone> --tag v0.1.0` (a throwaway clone tagged locally; this repo is not tagged), and `@main`.
 
 **Left:** "Discovered work" items 7-10. Tag, push and release are the lead's.
+
+---
+
+### 2026-12-11 (Session 3)
+
+**Summary:** Implemented the round-2 review spec. P3: `zero_value_budget` on `Decoder` and `decode()`, an error that names it, and the threshold stream shared with gobts and gobdotnet (N = 5,156 decodes, 5,157 does not). P4: one limits table in docs/03, Go's 8 GiB message cap, the 1,024-byte interface-name limit. P8: codecs apply only to their kind; `register_codec(..., marshaler_type="gob")`. `Decoder.register` is removed. P5: structs from interfaces keep `go_name`, which the encoder sends back ahead of its registry and the bare name. Docs: unnamed marshaler values (P1), the overview and the README's opening claim (P2), file links (P6), no em-dashes (P7), -60 to -119 seconds (Py1), SemanticType (Py2), stale claims (Py3, Py5), runnable blocks with a test (Py4), and the README's exception table, layout, related projects. Py6: PRD.md deleted, sdist excludes internal files, `Typing :: Typed` dropped.
+
+**Done:**
+- `c457f4a` Drop the stray PRD.md, keep internal files out of the sdist (Py6)
+- `ac7345a` Add the zero_value_budget option; share the threshold stream (P3, P4)
+- `b628c67` Apply a codec only to values of its kind (P8)
+- `298c79d` Remove Decoder.register, which nothing read
+- `787aed1` Keep a struct's registered Go name from an interface (P5)
+- `9fb72ee` Document marshaler values that arrive without a type name (P1, Py1, Py2)
+- `1672573` Docs: overview, file links, no em-dashes, runnable examples (P2, P6, P7, Py3, Py4, Py5)
+- `04125d6` Fix TimeCodec's offset docstring and CLAUDE.md's stale lines (Py1, Py3)
+- `b45bae5` CHANGELOG: the round-2 behaviour in v0.1.0
+- `70446c3` Clear the lint findings the round-2 tests added
+- this file
+
+New fixtures (generated; existing fixtures unchanged): `zero_value_budget_fits`, `zero_value_budget_exceeds`, `interface_go_names`, `marshaler_unnamed`. New `go_verify` case `any_slice_stream` and type `PtrPoint` (`gob.Register(&PtrPoint{})`). New test file `test_docs.py`. Suite: 1015 passed (`uv run pytest`), about 6 s; mypy and ruff report what they did after Session 2.
+
+**Left:** "Discovered work" items 7, 10 (annotations and `py.typed`) and 11. Tag, push and release are the lead's.
