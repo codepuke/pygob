@@ -91,6 +91,13 @@ type Bag struct {
 	ByName map[string]interface{}
 }
 
+// PtrPoint is registered as a pointer, gob.Register(&PtrPoint{}), so its
+// interface values carry the name "*main.PtrPoint".
+type PtrPoint struct {
+	X int
+	Y int
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer.
@@ -175,6 +182,7 @@ func main() {
 	gob.Register([]interface{}{})
 	gob.Register(map[string]interface{}{})
 	gob.Register(Span{})
+	gob.Register(&PtrPoint{})
 
 	dir := "testdata"
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -543,6 +551,11 @@ func main() {
 	genMap(dir, "map_nil_interface_key", nilKey, M{
 		"type": "custom", "checked_by": "tests/test_interfaces.py", "value": typedKeys(nilKey),
 	})
+
+	// --- Registered names of structs in interfaces ---
+	// Each element carries the name its type was registered under:
+	// "main.Point", and "*main.PtrPoint" for a type registered as a pointer.
+	genStream(dir, "interface_go_names", []interface{}{Point{X: 3, Y: 4}, &PtrPoint{X: 5, Y: 6}})
 
 	// --- The zero-value budget threshold, shared with gobts and gobdotnet ---
 	genWide300(dir, "zero_value_budget_fits", 5156)

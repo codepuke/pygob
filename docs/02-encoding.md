@@ -70,7 +70,8 @@ class Person:
     Location: Point    # nested struct — schema auto-derived
 ```
 
-`@gobstruct` classes are also auto-registered for [interface encoding](interfaces).
+To put an `@gobstruct` instance in an interface field, register the name the Go
+side registered its type under; see [Interface Values](06-interfaces.md#gobstruct-classes-in-interfaces).
 
 ### 3. Re-encoding a decoded `GobStruct`
 

@@ -19,7 +19,7 @@ title: Type Mapping & Limitations
 | `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
-| `interface{}` | inner value | `GobInterface(go_name, wire_type, value)`, or a registered struct — see [Interface Values](interfaces) |
+| `interface{}` | inner value (a struct keeps its `go_name`) | `GobInterface(go_name, wire_type, value)`, or a struct; see [Interface Values](06-interfaces.md) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime`, or `GobEncoded` beyond its range | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
@@ -31,12 +31,13 @@ title: Type Mapping & Limitations
 - **`interface{}` encoding needs the Go type's name.** Decoding does not, since
   the stream is self-describing. Encoding a value into an interface needs the
   name Go knows its type by: wrap it in `GobInterface(go_name, wire_type,
-  value)`, or, for a struct, call `encoder.register(go_name, schema)` or use a
-  `@gobstruct` class, which registers itself. The Go reader must have
-  registered every composite type it receives this way except slices of basic
-  types, which Go registers itself. A value decoded from an interface is the
-  plain value, without its Go name, so it needs the name again to be
-  re-encoded into an interface.
+  value)`, or, for a struct, let it carry a `go_name`, or call
+  `encoder.register(go_name, schema)`. The Go reader must have registered
+  every composite type it receives this way except slices of basic types,
+  which Go registers itself. A struct decoded from an interface keeps its
+  registered name as `go_name` and re-encodes as it came; any other value
+  decoded from an interface is the plain value, without its Go name, so it
+  needs the name again to be re-encoded into an interface.
 - **No pointer types.** Go pointers are transparent in gob (`*Point` encodes
   identically to `Point`), so pygob does not model them.
 - **A collection that contains itself cannot be re-encoded.** Go's

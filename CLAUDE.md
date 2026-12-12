@@ -171,12 +171,13 @@ class GobStruct:
     """Decoded gob struct. Acts like a dict with attribute access."""
     gob_type: str               # Go type name, e.g. "Point"
     gob_schema: Schema          # Full field schema for re-encoding
-    # supports: result["X"], result.X, dict(result), iter, len, ==
+    go_name: str | None         # gob.Register name, e.g. "main.Point", if it came from an interface
+    # supports: result["X"], result.X, dict(result), iter, len, ==  (go_name is not compared)
 ```
 
 ### Interface values
 
-Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set. The encoder needs the concrete type's Go name. A struct can get it from a registry (`@gobstruct` classes register themselves):
+Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set and `.go_name` holding the registered name the stream sent (`main.Point`, `*main.Point`). The encoder needs the concrete type's Go name; for a struct it uses the carried `go_name`, then the name `Encoder.register` gave the schema's name, then the bare schema name:
 
 ```python
 encoder.register("main.Point", PointSchema)
@@ -187,11 +188,14 @@ Any value can be wrapped in `GobInterface(go_name, wire_type, value)`, which nam
 
 ### GobEncoder / BinaryMarshaler / TextMarshaler
 
-Decoded as `GobEncoded(type_name, raw_bytes, kind)` — an immutable, hashable wrapper holding the type name, the opaque bytes, and which interface wrote them (`"gob"`, `"binary"`, `"text"`). The encoder writes a `GobEncoded` back verbatim with its kind, bypassing codecs. Decoded schemas describe marshaler fields as `Marshaler(type_name, kind)`. Users can register custom codecs:
+Decoded as `GobEncoded(type_name, data, kind)`: an immutable, hashable wrapper holding the type name, the opaque bytes, and which interface wrote them (`"gob"`, `"binary"`, `"text"`). The encoder writes a `GobEncoded` back verbatim with its kind, bypassing codecs. Decoded schemas describe marshaler fields as `Marshaler(type_name, kind)`. Users can register custom codecs:
 
 ```python
-decoder.register_codec("Time", decode_fn=my_time_decoder)
+decoder.register_codec("Time", decode_fn=my_time_decoder)                       # kind "gob"
+decoder.register_codec("UUID", UUIDCodec.decode, marshaler_type="binary")
 ```
+
+A codec applies only to values of its kind (`Codec.marshaler_type`, or `register_codec`'s `marshaler_type`); a value of another kind stays a `GobEncoded`.
 
 A codec's decode function raises `pygob.Unrepresentable` for valid bytes its Python type cannot hold; the decoder then returns the `GobEncoded`. The built-in time codec accepts exactly what Go's `time.Time.UnmarshalBinary` accepts (version 1 at 15 bytes, version 2 at 16).
 

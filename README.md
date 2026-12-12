@@ -269,40 +269,42 @@ except EndOfStreamError:
 
 ## Interface values
 
-For **Go→Python decoding**, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing, however deeply interfaces nest:
+For **Go→Python decoding**, nothing needs registering: the gob stream embeds inline type definitions that are fully self-describing, however deeply interfaces nest. A struct that came out of an interface keeps the name its Go type was registered under, as `go_name`:
 
 ```python
 from pygob import Decoder
 
-# No register() needed for Go-generated gob
+# Go: Container{Name: "box", Value: Point{X: 10, Y: 20}}, with gob.Register(Point{})
 with open("container.gob", "rb") as f:
     result = Decoder(f).decode()
-print(result.Value.X)   # 10  — concrete type decoded automatically
+print(result.Value.X)         # 10: the concrete type is decoded automatically
+print(result.Value.go_name)   # main.Point
 ```
 
-For **Python→Go encoding**, register the concrete type so the encoder writes the correct Go type name into the interface field. The value must be a struct that carries its schema (a `GobStruct` or an `@gobstruct` instance), since a plain dict does not say which type it is:
+For **Python→Go encoding**, the encoder must write the name the Go reader registered the type under: `main.Point` for `gob.Register(Point{})` in package `main`, `*main.Point` for `gob.Register(&Point{})`. A struct goes in under its `go_name` if it has one, so a decoded struct re-encodes as it came; else under the name `Encoder.register` gave its schema; else under its bare schema name, which Go accepts only after `gob.RegisterName("Point", Point{})`. The value must be a struct that carries its schema (a `GobStruct`, a `FrozenGobStruct` or an `@gobstruct` instance), since a plain dict does not say which type it is:
 
 ```python
-from pygob import Encoder, GobStruct, Schema, GOB_INT, GOB_INTERFACE, GOB_STRING
 import io
+from pygob import Encoder, GobStruct, Schema, GOB_INT, GOB_INTERFACE, GOB_STRING
 
 PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
 ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 
 buf = io.BytesIO()
 enc = Encoder(buf)
-enc.register("main.Point", PointSchema)   # register with fully-qualified Go name
+enc.register("main.Point", PointSchema)   # what gob.Register(Point{}) registers in package main
 point = GobStruct("Point", PointSchema, X=10, Y=20)
 enc.encode({"Name": "box", "Value": point}, schema=ContainerSchema)
 ```
 
-`@gobstruct`-decorated classes are auto-registered and do not need an explicit `register()` call:
+An `@gobstruct("Point")` class has a schema named `Point`, the bare name, so register the Go name against it the same way:
 
 ```python
+import io
 from dataclasses import dataclass
 from pygob import gobstruct, Encoder, Schema, GOB_STRING, GOB_INTERFACE
 
-@gobstruct("Point")   # auto-registered
+@gobstruct("Point")
 @dataclass
 class Point:
     X: int
@@ -311,15 +313,18 @@ class Point:
 ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 buf = io.BytesIO()
 enc = Encoder(buf)
-# No register() needed — Point was auto-registered by @gobstruct
+enc.register("main.Point", Point.__gob_schema__)
 enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
 ```
 
 Any other value goes into an interface wrapped in `GobInterface(go_name, wire_type, value)`, which says which Go type it is: a Python `int` could be Go's `int`, `int64` or `time.Duration`. `go_name` is the name Go knows the type by: `reflect.Type.String()` for unnamed types (`int`, `string`, `float64`, `[]int`, `[]uint8` for `[]byte`, `map[string]int`), or the name passed to `gob.Register`. `wire_type` is a field type descriptor, as in a `Schema`. Encoded at the top level, a `GobInterface` is a top-level interface value, as Go's `enc.Encode(&x)` with `x` of type `any` writes one:
 
 ```python
-from pygob import GobInterface, MapOf, SliceOf, GOB_INT, GOB_STRING
+import io
+from pygob import Encoder, GobInterface, MapOf, Schema, SliceOf, GOB_INT, GOB_INTERFACE, GOB_STRING
 
+ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
+enc = Encoder(io.BytesIO())
 enc.encode({"Name": "count", "Value": GobInterface("int", GOB_INT, 3)}, schema=ContainerSchema)
 enc.encode({"Name": "tags", "Value": GobInterface("[]string", SliceOf(GOB_STRING), ["a", "b"])}, schema=ContainerSchema)
 enc.encode(GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1}))   # Go: var x any; dec.Decode(&x)
@@ -572,7 +577,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
-| `interface{}` | inner value | `GobInterface(go_name, wire_type, value)`, or a registered struct (see [Interface values](#interface-values)) |
+| `interface{}` | inner value (a struct keeps its `go_name`) | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
@@ -581,7 +586,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 
 ## Limitations
 
-- **`interface{}` encoding needs the Go type's name, and decoding drops it.** For Go→Python decoding, `register()` is not needed — the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`, or, for a struct, call `encoder.register(go_name, schema)` (`@gobstruct`-decorated classes are auto-registered). The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself. A value decoded from an interface is the plain value, without its Go name, so it needs the name again to be re-encoded into an interface.
+- **`interface{}` encoding needs the Go type's name, and decoding keeps it only for structs.** Decoding needs no registration: the gob stream embeds inline type definitions that are fully self-describing. To encode a value into an interface, wrap it in `GobInterface(go_name, wire_type, value)`; a struct can go in as it is, under its `go_name`, the name `encoder.register(go_name, schema)` gave it, or its bare name. The Go reader must `gob.Register` every type it receives in an interface, except the basic types and slices of them, which Go registers itself. A struct decoded from an interface keeps its registered name as `go_name`, so it re-encodes as it came; any other value decoded from an interface is the plain value, without its Go name, and needs a `GobInterface` again to go back into one.
 - **No pointer types.** Go pointers are transparent in gob (a `*Point` encodes identically to `Point`). pygob does not model pointers.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` itself rejects these; pygob follows suit.
 - **Array length not preserved on decoded values.** Go `[3]int` decodes to a Python `list` of 3 elements; the fixed-length annotation is lost (but re-encoding with the correct schema restores it).

@@ -312,10 +312,18 @@ class GobStructBase:
     equal when their type names and fields are, whichever of the two classes
     each is, as a ``set`` and a ``frozenset`` are; a struct is also equal to a
     plain ``dict`` of its fields.  The encoder accepts either class.
+
+    A struct decoded from an interface value also carries ``go_name``, the
+    name its Go type was registered under with ``gob.Register`` (such as
+    ``"main.Point"``, or ``"*main.Point"`` for a type registered as a
+    pointer), which the stream sends with the value.  It is ``None`` for any
+    other struct.  The encoder writes it back when the struct goes into an
+    interface again.  It takes no part in equality or hashing.
     """
 
     gob_type: str
     gob_schema: Schema
+    go_name: str | None = None
     _fields: dict[str, Any]
 
     def __init__(self, gob_type: str, gob_schema: Schema, **fields: Any) -> None:
@@ -324,7 +332,13 @@ class GobStructBase:
         object.__setattr__(self, "_fields", dict(fields))
 
     @classmethod
-    def _of(cls, gob_type: str, gob_schema: Schema, fields: dict[str, Any]) -> Any:
+    def _of(
+        cls,
+        gob_type: str,
+        gob_schema: Schema,
+        fields: dict[str, Any],
+        go_name: str | None = None,
+    ) -> Any:
         """Return a struct that owns *fields*, without copying it.
 
         The decoder uses this: field names come from the stream, so they need
@@ -334,6 +348,8 @@ class GobStructBase:
         object.__setattr__(self, "gob_type", gob_type)
         object.__setattr__(self, "gob_schema", gob_schema)
         object.__setattr__(self, "_fields", fields)
+        if go_name is not None:
+            object.__setattr__(self, "go_name", go_name)
         return self
 
     # -- Mapping interface --------------------------------------------------
@@ -395,13 +411,15 @@ class GobStruct(GobStructBase):
     Carries its Go type name and full field schema for re-encoding.  Its
     fields can be changed, by item or by attribute, so it is not hashable;
     :class:`FrozenGobStruct` is the hashable form a struct map key decodes to.
+    ``go_name`` can be set too (Go field names are capitalized, so it never
+    names a field).
     """
 
     def __setitem__(self, key: str, value: Any) -> None:
         self._fields[key] = value
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("gob_type", "gob_schema", "_fields"):
+        if name in ("gob_type", "gob_schema", "go_name", "_fields"):
             object.__setattr__(self, name, value)
         else:
             self._fields[name] = value
@@ -546,8 +564,8 @@ class GobInterface:
     not maps or other composites: the Go reader must ``gob.Register`` those.
     *wire_type* is a field type descriptor, as in a :class:`Schema`; it
     cannot be ``GOB_INTERFACE``, since an interface always holds a concrete
-    type.  Struct values in interface fields need no wrapper when their type
-    is registered with ``Encoder.register`` or ``@gobstruct``.
+    type.  A struct value needs no wrapper: the encoder names it by its
+    ``go_name``, the name given to ``Encoder.register``, or its bare name.
 
     A ``GobInterface`` is immutable, and hashable when its value is, so it
     can be a key of a ``map[any]T``.
@@ -627,10 +645,6 @@ _PYTHON_TO_GOB: dict[type, int | SemanticType] = {
 # Attribute name used to stash the Schema on decorated classes
 _SCHEMA_ATTR = "__gob_schema__"
 
-# Module-level registry: Go type name → Schema, populated by @gobstruct.
-# The Encoder falls back to this when encoding interface fields without
-# an explicit encoder.register() call.
-_GOBSTRUCT_REGISTRY: dict[str, "Schema"] = {}
 
 
 def gobstruct(name: str):
@@ -669,9 +683,6 @@ def gobstruct(name: str):
 
         schema = Schema(name, **field_types)
         cls.__gob_schema__ = schema
-        # Auto-register in the module-level registry so that the Encoder
-        # can find this type for interface fields without a manual register() call.
-        _GOBSTRUCT_REGISTRY[name] = schema
         return cls
 
     return decorator

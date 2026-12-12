@@ -1262,8 +1262,9 @@ def test_encode_interface_field_concrete_type_gets_type_id():
     assert "Point" in enc._schema_registry
 
 
-def test_encode_interface_unregistered_type_raises():
-    """Encoding an interface field with an unregistered concrete type raises GobEncodeError."""
+def test_encode_interface_unregistered_type_uses_bare_name():
+    """A struct with no go_name and no registration goes in under its bare name,
+    which is what Go's gob.RegisterName("Point", Point{}) registers."""
     from pygob.types import GobStruct
 
     point_schema = Schema("Point", X=INT, Y=INT)
@@ -1272,10 +1273,10 @@ def test_encode_interface_unregistered_type_raises():
     container = GobStruct("Container", container_schema, Name="test", Value=point)
 
     buf = io.BytesIO()
-    enc = Encoder(buf)
-    # Deliberately do NOT call enc.register(...)
-    with pytest.raises(GobEncodeError, match="not registered"):
-        enc.encode(container)
+    Encoder(buf).encode(container)
+    assert b"\x05Point" in buf.getvalue()   # the interface names its type "Point"
+    decoded = Decoder(io.BytesIO(buf.getvalue())).decode()
+    assert decoded.Value == point and decoded.Value.go_name == "Point"
 
 
 def test_encode_interface_round_trip_from_go_file():

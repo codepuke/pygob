@@ -87,18 +87,20 @@ class Encoder:
                 self.register_codec(type_name, codec.encode, codec.marshaler_type)
 
     def register(self, go_name: str, schema: Schema) -> None:
-        """Register a concrete type for interface field encoding.
+        """Name a struct type for interface values.
 
-        When a struct field typed as ``interface{}`` holds a value whose short
-        type name matches *schema.name*, the encoder uses *go_name* as the
-        string written into the interface field header (e.g. ``"main.Point"``).
+        When an interface field, element or map entry holds a struct whose
+        schema is named *schema.name* (a ``GobStruct``, ``FrozenGobStruct``
+        or ``@gobstruct`` instance), the encoder writes *go_name* as its
+        concrete type's name, unless the struct carries a ``go_name`` of its
+        own, as one decoded from an interface does.  Without either, it
+        writes the schema's bare name.
 
         Args:
-            go_name: The fully qualified Go type name as passed to
-                ``gob.Register`` on the Go side (e.g. ``"main.Point"``).
-            schema: A Schema describing the concrete type's fields.  The
-                schema's *name* attribute is used as the lookup key when
-                matching against a GobStruct's ``gob_type``.
+            go_name: The Go type name as ``gob.Register`` knows it on the Go
+                side: ``"main.Point"`` for ``gob.Register(Point{})`` in
+                package main, ``"*main.Point"`` for ``gob.Register(&Point{})``.
+            schema: The struct's schema; its *name* is the lookup key.
         """
         self._interface_registry[schema.name] = (go_name, schema)
 
@@ -673,18 +675,24 @@ class Encoder:
         however deeply interfaces nest, and its byte count is exact.  Go's
         decoder reads any number of definitions before a value.
 
+        A struct goes in under the first name it has of: its ``go_name``
+        (set by the decoder on a struct that came out of an interface), the
+        name :meth:`register` gave its schema's name, and the schema's bare
+        name.  The bare name is what Go's ``gob.RegisterName("Point", ...)``
+        registers; ``gob.Register(Point{})`` registers ``main.Point``.
+
         Args:
             value: ``None`` for a nil interface; a :class:`GobInterface`,
-                which names its concrete type; or a ``GobStruct`` or
-                ``@gobstruct`` dataclass whose type has been registered with
-                :meth:`register` (or decorated, which registers it).
+                which names its concrete type; or a ``GobStruct``,
+                ``FrozenGobStruct`` or ``@gobstruct`` dataclass, named as
+                above.
 
         Returns:
             The interface value's bytes.
 
         Raises:
-            GobEncodeError: if the value's type is not registered or
-                unsupported.
+            GobEncodeError: if the value is neither, or is a struct with no
+                name at all.
         """
         if value is None:
             return encode_uint(0)  # nil interface: an empty type name
@@ -703,16 +711,16 @@ class Encoder:
                 + encode_uint(len(body))
                 + body
             )
+        carried = None
         if isinstance(value, GobStructBase):
-            short_name = value.gob_type
             schema = value.gob_schema
+            carried = value.go_name
         elif dataclasses.is_dataclass(value) and not isinstance(value, type):
             cls_schema = getattr(type(value), "__gob_schema__", None)
             if cls_schema is None:
                 raise GobEncodeError(
                     "@gobstruct dataclass has no __gob_schema__; use the @gobstruct decorator"
                 )
-            short_name = cls_schema.name
             schema = cls_schema
         else:
             raise GobEncodeError(
@@ -721,22 +729,16 @@ class Encoder:
                 f"such as GobInterface('int', GOB_INT, 42)"
             )
 
-        if short_name not in self._interface_registry:
-            # Fall back to the module-level @gobstruct auto-registry.
-            # The go_name defaults to the schema name (short name).  If the Go
-            # side registered with a qualified name (e.g. "main.Point"), call
-            # encoder.register("main.Point", schema) explicitly.
-            from pygob.types import _GOBSTRUCT_REGISTRY
-            if short_name in _GOBSTRUCT_REGISTRY:
-                go_name = short_name
-            else:
-                raise GobEncodeError(
-                    f"type {short_name!r} is not registered for interface encoding; "
-                    "call encoder.register(go_name, schema) first, "
-                    "or decorate the class with @gobstruct"
-                )
-        else:
-            go_name, _ = self._interface_registry[short_name]
+        go_name = carried
+        if not go_name:
+            registered = self._interface_registry.get(schema.name)
+            go_name = registered[0] if registered else schema.name
+        if not go_name:
+            raise GobEncodeError(
+                "a struct with no type name cannot go in an interface; wrap it "
+                "with the name Go registered, such as "
+                "GobInterface('main.Point', schema, value)"
+            )
 
         concrete_type_id = self._emit_type_definition(schema)
         body = self._encode_struct_payload(value, schema)

@@ -397,24 +397,15 @@ def test_encode_gob_encoded_without_registered_codec_raises():
         enc.encode_gob_encoded("raw python value", type_name="time.Time")
 
 
-def test_encode_interface_field_unregistered_type_raises():
-    """Encoding an interface field for a type not in any registry raises GobEncodeError.
-
-    Note: @gobstruct-decorated classes are auto-registered and do NOT raise.
-    This test uses a GobStruct with a unique type name that is in neither
-    encoder.register() nor the @gobstruct global registry.
-    """
+def test_encode_interface_field_unnamed_struct_raises():
+    """A struct with no name at all (Go sends one for a struct first reached as
+    a map key or array element) cannot name its type in an interface."""
     from pygob.types import GobStruct
 
-    inner_schema = Schema("Container", Item=__import__("pygob.wire", fromlist=["INTERFACE"]).INTERFACE)
-    buf = io.BytesIO()
-    enc = Encoder(buf)
-    enc._emit_type_definition(inner_schema)
-
-    # A GobStruct with a name that has no @gobstruct registration and no register() call.
-    unregistered = GobStruct("TrulyUnregisteredType_XYZ", Schema("TrulyUnregisteredType_XYZ", V=INT), V=1)
-    with pytest.raises(GobEncodeError, match="not registered"):
-        enc._encode_struct_payload({"Item": unregistered}, inner_schema)
+    container = Schema("Container", Item=INTERFACE)
+    unnamed = GobStruct("", Schema("", V=INT), V=1)
+    with pytest.raises(GobEncodeError, match="no type name"):
+        pygob.encode({"Item": unnamed}, schema=container)
 
 
 # ---------------------------------------------------------------------------

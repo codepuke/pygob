@@ -1,0 +1,17 @@
+{
+  "type": "stream",
+  "values": [
+    [
+      {
+        "$type": "Point",
+        "X": 3,
+        "Y": 4
+      },
+      {
+        "$type": "PtrPoint",
+        "X": 5,
+        "Y": 6
+      }
+    ]
+  ]
+}

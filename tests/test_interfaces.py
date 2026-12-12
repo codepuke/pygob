@@ -229,3 +229,112 @@ def test_nil_key_needs_key_type():
     """With None first, the key type cannot be inferred, and the error says so."""
     with pytest.raises(GobEncodeError, match="key_type="):
         pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2})
+
+
+# ---------------------------------------------------------------------------
+# A struct from an interface keeps its registered Go name (go_name)
+# ---------------------------------------------------------------------------
+
+
+def test_struct_from_an_interface_keeps_its_go_name():
+    """Go's []any{Point{3, 4}, &PtrPoint{5, 6}}, with gob.Register(Point{}) and
+    gob.Register(&PtrPoint{}): each struct keeps the name it was sent under,
+    verbatim, pointer star included."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("interface_go_names")
+    point, ptr_point = pygob.decode(data)
+    assert (point.gob_type, point.go_name) == ("Point", "main.Point")
+    assert (ptr_point.gob_type, ptr_point.go_name) == ("PtrPoint", "*main.PtrPoint")
+    assert pygob.decode(pygob.encode(_point(1, 2))).go_name is None
+
+
+def test_go_name_round_trips_through_go(go_verify):
+    """Decode Go's []any of registered structs, re-encode it with no
+    registration, and Go reads back the same types."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("interface_go_names")
+    values = pygob.decode(data)
+    result = go_verify("any_slice_stream", pygob.encode(values, elem_type=GOB_INTERFACE))
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == [[
+        _typed("main.Point", {"$type": "Point", "X": 3, "Y": 4}),
+        _typed("*main.PtrPoint", {"$type": "PtrPoint", "X": 5, "Y": 6}),
+    ]]
+
+
+def test_decoded_struct_with_an_interface_field_reencodes(go_verify):
+    """A decoded Container whose Value holds a main.Point re-encodes as it
+    came: the Point keeps its name, so no Encoder.register is needed."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("interface_value")
+    result = go_verify("container_stream", pygob.encode(pygob.decode(data)))
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == [{
+        "$type": "Container",
+        "Name": "test",
+        "Value": _typed("main.Point", {"$type": "Point", "X": 1, "Y": 2}),
+    }]
+
+
+def test_frozen_struct_key_keeps_its_go_name(go_verify):
+    """A struct in an interface map key is frozen, and keeps its go_name too."""
+    from tests.conftest import load_testdata
+
+    data, spec = load_testdata("map_interface_key")
+    decoded = pygob.decode(data)
+    (key,) = decoded
+    assert key.go_name == "main.Span"
+    result = go_verify("map_interface_key", pygob.encode(decoded, key_type=GOB_INTERFACE))
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == go_verify("map_interface_key", data)["value"]
+
+
+def test_go_name_comes_first_then_the_registry_then_the_bare_name():
+    """The encoder names a struct in an interface by its go_name, else by
+    Encoder.register, else by its bare schema name."""
+
+    def name_sent(value, register: str | None = None) -> str:
+        buf = io.BytesIO()
+        enc = Encoder(buf)
+        if register:
+            enc.register(register, POINT)
+        enc.encode({"Name": "n", "Value": value}, schema=CONTAINER)
+        return pygob.decode(buf.getvalue()).Value.go_name
+
+    carried = _point(1, 2)
+    carried.go_name = "main.Point"
+    assert name_sent(carried, register="other.Point") == "main.Point"
+    assert name_sent(_point(1, 2), register="other.Point") == "other.Point"
+    assert name_sent(_point(1, 2)) == "Point"
+
+
+def test_go_name_is_not_part_of_equality():
+    """go_name rides along: it changes neither equality nor a frozen key's hash."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("map_interface_key")
+    (key,) = pygob.decode(data)
+    plain = pygob.FrozenGobStruct._of(key.gob_type, key.gob_schema, dict(key))
+    assert plain.go_name is None and key == plain and hash(key) == hash(plain)
+    named = _point(1, 2)
+    named.go_name = "main.Point"
+    assert named == _point(1, 2)
+    assert "go_name" not in named and "main.Point" not in repr(named)
+    with pytest.raises(AttributeError, match="immutable"):
+        key.go_name = "x"  # type: ignore[misc]
+
+
+def test_interface_name_must_be_utf8():
+    """An interface's type name, like a type definition's, must be valid UTF-8."""
+    from pygob.codec import encode_int, encode_string
+
+    good = pygob.encode({"Name": "n", "Value": _point(1, 2)}, schema=CONTAINER)
+    # The interface's name is followed by Point's type id, 66 (Container is 65).
+    name = encode_string("Point") + encode_int(66)
+    assert good.count(name) == 1
+    bad = good.replace(name, b"\x05Poin\xff" + encode_int(66))
+    with pytest.raises(pygob.GobDecodeError, match="interface type name"):
+        pygob.decode(bad)

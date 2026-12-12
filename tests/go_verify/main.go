@@ -118,6 +118,13 @@ type Span struct {
 	Steps [2]int
 }
 
+// PtrPoint is registered as a pointer, gob.Register(&PtrPoint{}) (as in
+// generate_testdata.go), so its interface name is "*main.PtrPoint".
+type PtrPoint struct {
+	X int
+	Y int
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer (as in generate_testdata.go).
@@ -477,6 +484,11 @@ func run(testName string, data []byte) {
 	case "any_stream":
 		decodeStreamWith[interface{}](data, typedTree)
 
+	// Every []any in the stream, rendered by typedTree, so each element
+	// shows the Go type its registered name resolved to.
+	case "any_slice_stream":
+		decodeStreamWith[[]interface{}](data, typedTree)
+
 	// --- Multi-message stream ---
 	// Two Point values encoded with a shared Encoder (type def sent once).
 	case "multi_message":
@@ -629,6 +641,7 @@ func main() {
 	gob.Register(Bag{})
 	gob.Register(Span{})
 	gob.Register(Container{})
+	gob.Register(&PtrPoint{})
 	// Go registers the basic types and slices of them itself, but not maps
 	// or other composites: a reader must register those it expects.
 	gob.Register(map[string]int{})

@@ -10,8 +10,8 @@ The two directions have different requirements.
 ## Go → Python: nothing to configure
 
 Decoding needs no registration. The stream embeds the concrete type's definition
-inline, so the decoder resolves it on the fly and returns the inner value —
-a `GobStruct` with `.gob_type` set, when the concrete value is a struct.
+inline, so the decoder resolves it on the fly and returns the inner value: a
+`GobStruct` with `.gob_type` set, when the concrete value is a struct.
 
 That holds at any depth: an interface whose value is a struct holding another
 interface, slices and maps of interfaces, and a top-level interface (Go's
@@ -26,19 +26,28 @@ from pygob import Decoder
 with open("container.gob", "rb") as f:
     result = Decoder(f).decode()
 
-print(result.Value.X)   # 10 — concrete type decoded automatically
+print(result.Value.X)        # 10: the concrete type is decoded automatically
+print(result.Value.go_name)  # main.Point
 ```
 
-The decoded value does not keep the Go name its type had in the stream: an
-`int` from an interface is a plain `int`. To encode it into an interface
-again, give the name back, as the next sections show.
+A struct that came out of an interface keeps the name its Go type was
+registered under, which the stream sends with it, as `go_name`: `main.Point`
+for Go's `gob.Register(Point{})` in package `main`, or `*main.Point` for
+`gob.Register(&Point{})`. So it goes back into an interface under the same
+name, and a decoded struct with interface fields re-encodes as it came. Any
+other value comes back plain: an `int` from an interface is a plain `int`, so
+encoding it into an interface again needs its name back, as the sections below
+show. `go_name` takes no part in equality, and is `None` on a struct that did
+not come from an interface.
 
 ## Python → Go: name the concrete type
 
-Encoding is the direction that needs help, because pygob has to write a Go type
-name it cannot otherwise know. For a struct, register the name against the
-concrete type's schema, using the fully-qualified Go name (`main.Point`, not
-`Point`).
+Encoding is the direction that needs help, because pygob has to write a Go
+type name it cannot otherwise know. The name must be the one the Go reader
+registered the type under. `gob.Register(Point{})` in package `main`
+registers `main.Point`, not `Point`; `gob.Register(&Point{})` registers
+`*main.Point`; `gob.RegisterName` registers whatever name it is given. For a
+struct, register that name against its schema:
 
 :::examples interface-values
 
@@ -47,8 +56,19 @@ element type of a slice or map (`SliceOf(GOB_INTERFACE)`,
 `MapOf(GOB_STRING, GOB_INTERFACE)`). A concrete value may itself hold interface
 fields; pygob sends each concrete type's definition once, as a message of its
 own ahead of the value that first uses it, so interfaces nest to any depth and
-Go decodes the result. A registered struct goes in as a `GobStruct` or an
-`@gobstruct` instance; any other value goes in as a `GobInterface`.
+Go decodes the result.
+
+A struct goes in as a `GobStruct`, a `FrozenGobStruct` or an `@gobstruct`
+instance, under the first name it has of:
+
+1. its `go_name`, which a struct decoded from an interface carries (and which
+   a `GobStruct` can be given: `point.go_name = "main.Point"`);
+2. the name `Encoder.register` gave its schema's name;
+3. its schema's bare name, such as `Point`, which Go accepts only if it
+   registered the type with `gob.RegisterName("Point", Point{})`.
+
+A struct with no name at all raises `GobEncodeError`. Any other value goes in
+as a `GobInterface`.
 
 ## Any other value: `GobInterface`
 
@@ -133,17 +153,18 @@ data = pygob.encode(GobInterface("int", GOB_INT, 42))
 print(pygob.decode(data))   # 42
 ```
 
-## `@gobstruct` classes register themselves
+## `@gobstruct` classes in interfaces
 
-A class decorated with `@gobstruct` is added to the registry at decoration time,
-so no explicit `register()` call is needed:
+A class decorated with `@gobstruct("Point")` has a schema named `Point`, the
+bare name. Unless the Go reader registered the type under that name, register
+the name it did use, against the class's schema:
 
 ```python
-from dataclasses import dataclass
-from pygob import gobstruct, Encoder, Schema, GOB_STRING, GOB_INTERFACE
 import io
+from dataclasses import dataclass
+from pygob import Decoder, Encoder, Schema, gobstruct, GOB_INTERFACE, GOB_STRING
 
-@gobstruct("Point")   # auto-registered
+@gobstruct("Point")
 @dataclass
 class Point:
     X: int
@@ -153,8 +174,9 @@ ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 
 buf = io.BytesIO()
 enc = Encoder(buf)
+enc.register("main.Point", Point.__gob_schema__)   # Go: gob.Register(Point{})
 enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
-```
 
-Encoding an interface field holding a struct with no registration and no
-`@gobstruct` decoration raises `GobEncodeError`.
+buf.seek(0)
+print(Decoder(buf).decode().Value.go_name)   # main.Point
+```

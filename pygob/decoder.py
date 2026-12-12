@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 if TYPE_CHECKING:
     from pygob.codecs import Codec
 
-from pygob.codec import BufferReader
+from pygob.codec import BufferReader, _utf8
 from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
 from pygob.codecs import Unrepresentable
 from pygob.types import (
@@ -17,6 +17,7 @@ from pygob.types import (
     FrozenGobStruct,
     GobEncoded,
     GobStruct,
+    GobStructBase,
     MapOf,
     Marshaler,
     Schema,
@@ -590,6 +591,11 @@ class Decoder:
         in place on the shared cursor, as encoding/gob does, and the cursor
         may finish in a later message than it started in.
 
+        A struct value keeps the name its Go type is registered under (the
+        ``gob.Register`` name, such as ``main.Point``) as its ``go_name``, so
+        that it can go back into an interface under the same name.  Like a
+        type definition's name, it must be valid UTF-8.
+
         Returns:
             The decoded concrete Python value, or ``None`` for a nil interface.
         """
@@ -600,10 +606,16 @@ class Decoder:
             raise GobDecodeError(
                 f"interface type name of {name_len} bytes exceeds {_MAX_INTERFACE_NAME}"
             )
-        cur.read_raw(name_len)  # the registered Go name; the value carries its own type
+        go_name = _utf8(cur.read_raw(name_len), "interface type name")
         concrete_id = self._decode_type_sequence(cur, in_interface=True)
         cur.read_uint()  # the value's byte count, ignored as explained above
-        return self._decode_value(concrete_id, cur)
+        value = self._decode_value(concrete_id, cur)
+        wt = self._type_registry.get(concrete_id)
+        if wt is not None and wt.struct_t is not None and isinstance(value, GobStructBase):
+            # A struct value is built afresh for each decode, so nothing else
+            # holds it yet; a frozen one hashes without its go_name.
+            object.__setattr__(value, "go_name", go_name)
+        return value
 
     def _decode_list(self, elem_type_id: int, count: int, cur: BufferReader) -> list:
         """Decode *count* elements of *elem_type_id* into a list.
