@@ -37,7 +37,7 @@ def _blocks() -> list:
     params = []
     for page in PAGES:
         text = page.read_text(encoding="utf-8")
-        for match in re.finditer(r"^```python\n(.*?)^```", text, re.S | re.M):
+        for match in re.finditer(r"^```python\n(.*?)^```", text, re.DOTALL | re.MULTILINE):
             line = text[: match.start()].count("\n") + 1
             name = f"{page.relative_to(ROOT)}:{line}"
             params.append(pytest.param(name, match.group(1), id=name))
@@ -72,4 +72,4 @@ def test_block_runs_on_its_own(name: str, source: str, example_dir, capsys, monk
     # __future__ imports out of the block.
     module = types.ModuleType("__docs__")
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    exec(compile(source, name, "exec", dont_inherit=True), module.__dict__)
+    exec(compile(source, name, "exec", dont_inherit=True), module.__dict__)  # noqa: S102

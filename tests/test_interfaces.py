@@ -283,7 +283,7 @@ def test_frozen_struct_key_keeps_its_go_name(go_verify):
     """A struct in an interface map key is frozen, and keeps its go_name too."""
     from tests.conftest import load_testdata
 
-    data, spec = load_testdata("map_interface_key")
+    data, _ = load_testdata("map_interface_key")
     decoded = pygob.decode(data)
     (key,) = decoded
     assert key.go_name == "main.Span"
