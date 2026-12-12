@@ -125,6 +125,19 @@ type PtrPoint struct {
 	Y int
 }
 
+// PA and VA hold an array through a pointer and as a value (as in
+// generate_testdata.go).
+type PA struct {
+	A *[3]int
+	B int
+}
+
+// VA holds the array itself.
+type VA struct {
+	A [3]int
+	B int
+}
+
 // --- Recursive types ---
 
 // Node is a linked list through a pointer (as in generate_testdata.go).
@@ -518,6 +531,27 @@ func run(testName string, data []byte) {
 
 	case "ping_stream":
 		decodeStream[Ping](data)
+
+	// --- Absent arrays: a PA, a PA and a VA, rendered by tree, so a nil
+	// *[3]int shows as null and a sent array as its elements ---
+	case "array_absent_stream":
+		dec := gob.NewDecoder(bytes.NewReader(data))
+		var a, b PA
+		var c VA
+		values := []interface{}{}
+		for i, p := range []interface{}{&a, &b, &c} {
+			if err := dec.Decode(p); err != nil {
+				writeErr(fmt.Sprintf("decode value %d: %v", i, err))
+				return
+			}
+			values = append(values, tree(reflect.ValueOf(p)))
+		}
+		var extra interface{}
+		if err := dec.Decode(&extra); err != io.EOF {
+			writeErr(fmt.Sprintf("want io.EOF after three values, got %v", err))
+			return
+		}
+		writeOK(values)
 
 	// A map[string]int with its keys quoted by %q, so keys that are not
 	// valid UTF-8 survive JSON (encoding/json would replace their bytes).

@@ -608,7 +608,7 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
-| `[N]T` | `list` (`tuple` as a map key) | `list` (with `array_length`), or `tuple` |
+| `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
 | `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`) | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |

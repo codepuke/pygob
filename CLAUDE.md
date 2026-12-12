@@ -111,7 +111,7 @@ fieldType is: {Name string, Id int}
 | string | `str` | Strict UTF-8 by default; `string_errors="surrogateescape"` keeps any bytes (the encoder always writes surrogate escapes back as bytes), `"replace"` uses U+FFFD |
 | []byte | `bytes` | |
 | slice | `list` | |
-| array | `list` | Array length not preserved on the value; a `tuple` as a map key |
+| array | `list` | Array length not preserved on the value; a `tuple` as a map key; an absent field (only a nil `*[N]T` is omitted) is `None` |
 | map | `dict` | |
 | struct | `GobStruct` | Dict-like with `.gob_type` name and attribute access; a hashable `FrozenGobStruct` as a map key (both share the read-only base `GobStructBase`) |
 | interface | decoded inner value with `.gob_type` on structs | |

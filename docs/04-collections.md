@@ -68,6 +68,14 @@ decodes to a `tuple`, which encodes as an array of its length. Only a top-level
 array comes back as a bare `list`, which encodes as a slice unless
 `array_length` is given.
 
+Go sends an array field whatever it holds, all zeros included. The one way an
+array field goes unsent is a nil pointer to one (a `*[3]int` field), so an
+absent array field decodes to `None`, as an absent struct field does, and
+`None` encodes as that nil pointer again. An array that is there must have
+exactly its type's length, wherever it appears: a field, an element, a map key
+or value, the top level, an interface value. Any other length, `[]` for a
+`[3]int` included, raises `GobEncodeError` naming both counts.
+
 ## Empty collections
 
 An empty list or dict carries no values to infer element types from, so the types

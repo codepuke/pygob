@@ -441,13 +441,14 @@ class Encoder:
         elif isinstance(value, (list, tuple)):
             if isinstance(value, tuple) and array_length is None:
                 array_length = len(value)  # a tuple is an array, as a decoded array key is
+            if array_length is not None and len(value) != array_length:
+                raise GobEncodeError(
+                    f"array of length {array_length} needs exactly {array_length} "
+                    f"elements, got {len(value)} (array_length={array_length})"
+                )
             resolved_elem = self._resolve_elem_type(value, elem_type, type(value).__name__)
             elem_type_id = self._define(resolved_elem)
             if array_length is not None:
-                if len(value) != array_length:
-                    raise GobEncodeError(
-                        f"array_length={array_length} but list has {len(value)} elements"
-                    )
                 type_id = self._emit_array_type_definition(elem_type_id, array_length)
             else:
                 type_id = self._emit_slice_type_definition(elem_type_id)
@@ -559,8 +560,8 @@ class Encoder:
                 )
             if len(value) != field_desc.length:
                 raise GobEncodeError(
-                    f"array field requires exactly {field_desc.length} elements, "
-                    f"got {len(value)}"
+                    f"array of length {field_desc.length} needs exactly "
+                    f"{field_desc.length} elements, got {len(value)}"
                 )
             result = encode_uint(len(value))
             for item in value:

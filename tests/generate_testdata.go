@@ -143,6 +143,22 @@ type Span struct {
 	Steps [2]int
 }
 
+// --- Absent arrays ---
+
+// PA holds an array through a pointer. Go omits a nil *[3]int, the only way
+// an array field goes unsent, so A decodes to None; a non-nil pointer to a
+// zero array is sent, all three elements.
+type PA struct {
+	A *[3]int
+	B int
+}
+
+// VA holds the array itself, which Go always sends, zero or not.
+type VA struct {
+	A [3]int
+	B int
+}
+
 // --- The zero-value budget ---
 
 // Wide300 has 300 int fields, F0 to F299. A slice of zero Wide300 values
@@ -575,6 +591,9 @@ func main() {
 	// --- The zero-value budget threshold, shared with gobts and gobdotnet ---
 	genWide300(dir, "zero_value_budget_fits", 5156)
 	genWide300(dir, "zero_value_budget_exceeds", 5157)
+
+	// --- Absent arrays: A nil, A pointing to a zero array, A a zero array ---
+	genStream(dir, "array_absent", PA{B: 7}, PA{A: &[3]int{}, B: 7}, VA{B: 7})
 
 	fmt.Println("Done generating test data.")
 }

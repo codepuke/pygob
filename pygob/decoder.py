@@ -572,11 +572,6 @@ class Decoder:
             values[field.name] = self._decode_typed(field.id, cur)
         schema = self._struct_schema(type_id, struct_t)
         if self._in_key:
-            # A field nothing was sent for holds a zero list; Go never omits an
-            # array, and a key cannot hold a slice, so it is an empty array.
-            for name, value in values.items():
-                if type(value) is list:
-                    values[name] = tuple(value)
             return FrozenGobStruct._of(struct_t.common.name, schema, values)
         return GobStruct._of(struct_t.common.name, schema, values)
 
@@ -675,8 +670,8 @@ class Decoder:
         """Return the zero values of struct *type_id*'s fields, caching them.
 
         The zeros a value can share (numbers, strings, ``None``) are in the
-        dict; a slice, array or map field needs a fresh ``[]`` or ``{}`` per
-        value, so those are listed with the factory to call.  A template is
+        dict; a slice or map field needs a fresh ``[]`` or ``{}`` per value,
+        so those are listed with the factory to call.  A template is
         cached only if every field's type is defined, since a type the stream
         defines later could change a zero from ``None`` to ``[]``.
         """
@@ -696,7 +691,13 @@ class Decoder:
         return template
 
     def _zero_value_for(self, type_id: int) -> Any:
-        """Return the Python zero value corresponding to a gob type ID.
+        """Return the Python zero value of a field of type *type_id* that was not sent.
+
+        A slice is ``[]`` and a map ``{}``, as Go's nil slice and nil map
+        decode.  A struct or an array is ``None``: Go sends every struct and
+        array field, zero or not, unless it is a nil pointer (``*Point``,
+        ``*[3]int``), so only a nil pointer leaves one out, and ``None``
+        re-encodes as one.
 
         Args:
             type_id: A gob type ID (bootstrap or user-defined).
@@ -718,11 +719,11 @@ class Decoder:
             return 0 + 0j
         wt = self._type_registry.get(type_id)
         if wt is not None:
-            if wt.slice_t is not None or wt.array_t is not None:
+            if wt.slice_t is not None:
                 return []
             if wt.map_t is not None:
                 return {}
-        # For user-defined struct types (and unknown types), use None as placeholder.
+        # A struct, an array, a marshaler or an interface: None.
         return None
 
     # -----------------------------------------------------------------------
