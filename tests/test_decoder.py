@@ -438,16 +438,14 @@ def test_decode_interface_value_registers_concrete_type():
 
 
 def test_decode_interface_no_register_required():
-    """Go→Python interface decoding does NOT require dec.register().
+    """Go→Python interface decoding needs no registration.
 
     Inline type definitions in the gob stream are self-describing.
-    register() is only needed for Python→Python re-encoding of interface fields.
     """
     import io
 
     data = _load_gob("interface_value")
     dec = Decoder(io.BytesIO(data))
-    # Intentionally NOT calling dec.register()
     result = dec.decode()
     assert isinstance(result, GobStruct)
     assert result.Value.gob_type == "Point"
@@ -526,15 +524,11 @@ def test_decode_recursive_types():
     assert "Next=..." in repr(node.gob_schema)
 
 
-def test_decoder_register_method():
-    """register() stores a name→schema mapping without error."""
+def test_decoder_has_no_register_method():
+    """Decoding interface values needs no registration, so Decoder offers none."""
     import io
-    from pygob.types import Schema
 
-    dec = Decoder(io.BytesIO(b""))
-    schema = Schema("MyType", X=INT)
-    dec.register("main.MyType", schema)
-    assert dec._name_registry["main.MyType"] is schema
+    assert not hasattr(Decoder(io.BytesIO(b"")), "register")
 
 
 # ---------------------------------------------------------------------------

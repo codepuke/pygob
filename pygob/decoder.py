@@ -198,8 +198,6 @@ class Decoder:
             FIELD_TYPE_SLICE: None,
             MAP_TYPE: None,
         }
-        # Name→schema registry for interface value decoding.
-        self._name_registry: dict[str, Any] = {}
         # Name→(kind, decode_fn) for GobEncoder/BinaryMarshaler/TextMarshaler types.
         self._codec_registry: dict[str, tuple[str, Callable[[bytes], Any]]] = {}
         if codecs:
@@ -224,21 +222,6 @@ class Decoder:
         self._depth = 0
         # Above zero while a map key is decoded: composites decode hashable.
         self._in_key = 0
-
-    def register(self, name: str, schema: Any) -> None:
-        """Register a concrete type name for interface value decoding.
-
-        Note: for Go→Python decoding, calling this method is **not required**.
-        The gob wire format embeds inline type definitions inside every
-        interface-value payload, making the stream fully self-describing.
-        This method is kept for Python→Python round-trips where the encoder
-        side requires schema information.
-
-        Args:
-            name: The Go type name as registered with ``gob.Register``.
-            schema: A Schema object describing the type's fields.
-        """
-        self._name_registry[name] = schema
 
     def register_codec(
         self,
