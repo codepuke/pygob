@@ -127,6 +127,13 @@ type Event struct {
 	ID uuid.UUID
 }
 
+// PtrEvent holds a *time.Time. Go sends a marshaler reached through a
+// pointer without its type name, so the value decodes as a GobEncoded named
+// "", which no codec claims.
+type PtrEvent struct {
+	At *time.Time
+}
+
 // --- Composite map keys ---
 
 // Span is first reached as a map key, so Go sends its type with an empty
@@ -556,6 +563,14 @@ func main() {
 	// Each element carries the name its type was registered under:
 	// "main.Point", and "*main.PtrPoint" for a type registered as a pointer.
 	genStream(dir, "interface_go_names", []interface{}{Point{X: 3, Y: 4}, &PtrPoint{X: 5, Y: 6}})
+
+	// --- A marshaler value without its type name ---
+	// Last of the time.Time values: once this process has sent time.Time
+	// through a pointer or a map, it sends it unnamed everywhere.
+	stamp := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	gen(dir, "marshaler_unnamed",
+		func(e *gob.Encoder) { must(e.Encode(PtrEvent{At: &stamp})) },
+		M{"type": "custom", "checked_by": "tests/test_marshalers.py", "unix": stamp.Unix()})
 
 	// --- The zero-value budget threshold, shared with gobts and gobdotnet ---
 	genWide300(dir, "zero_value_budget_fits", 5156)

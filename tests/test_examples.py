@@ -69,9 +69,9 @@ def test_decode_struct():
     # snippet:start decode-struct
     point = pygob.decode(data)
 
-    print(point.X)           # 3    — attribute access
-    print(point["Y"])        # 4    — item access
-    print(point.gob_type)    # "Point" — the Go type name
+    print(point.X)           # 3: attribute access
+    print(point["Y"])        # 4: item access
+    print(point.gob_type)    # "Point": the Go type name
     print(dict(point))       # {"X": 3, "Y": 4}
     # snippet:end
 
@@ -310,8 +310,8 @@ def test_interface_values():
     BoxSchema = Schema("Box", Value=GOB_INTERFACE)
 
     # An interface value travels with its concrete type name, which Go
-    # qualifies by package — "main.Point", not "Point". Register that name;
-    # it must match whatever the Go side passed to gob.Register.
+    # qualifies by package: "main.Point", not "Point". Register that name;
+    # it must match the name the Go side registered the type under.
     buf = io.BytesIO()
     enc = Encoder(buf)
     enc.register("main.Point", PointSchema)
@@ -336,8 +336,8 @@ def test_interface_values():
 def test_time_values():
     """Go's time.Time maps to datetime via the built-in Time codec."""
     # snippet:start time-values
-    # Go's time.Time implements GobEncoder (not BinaryMarshaler) and arrives
-    # on the wire under the unqualified type name "Time".
+    # Go's time.Time implements GobEncoder, which gob prefers to its
+    # BinaryMarshaler, and arrives under the unqualified type name "Time".
     buf = io.BytesIO()
     enc = Encoder(buf, codecs=DEFAULT_CODECS)
     enc.encode_gob_encoded(datetime(2009, 11, 10, 23, 0, tzinfo=timezone.utc), "Time")
@@ -399,28 +399,33 @@ def test_semantic_type():
     # snippet:start semantic-type
     # Go: type Status string
     class Status(enum.Enum):
+        UNSET = ""   # Go's zero value, which the encoder omits
         ACTIVE = "active"
         INACTIVE = "inactive"
 
     GOB_STATUS = SemanticType(
         wire_type=GOB_STRING,
         encode=lambda status: status.value,   # Status → str for the wire
-        decode=Status,                        # str → Status
-        zero=Status.INACTIVE,
+        decode=Status,                        # str → Status, when you call it
+        zero=Status.UNSET,
     )
 
     UserSchema = Schema("User", Name=GOB_STRING, Status=GOB_STATUS)
 
     data = pygob.encode({"Name": "Ada", "Status": Status.ACTIVE}, schema=UserSchema)
 
-    # Nothing on the wire marks the field as a Status, so without a schema it
-    # decodes back as the underlying primitive.
+    # Nothing on the wire marks the field as a Status, so it decodes back as
+    # the underlying primitive; GOB_STATUS.decode converts it.
     user = pygob.decode(data)
-    print(user.Status)   # "active"
+    print(user.Status)                      # "active"
+    print(GOB_STATUS.decode(user.Status))   # Status.ACTIVE
     # snippet:end
 
     assert user.Name == "Ada"
     assert user.Status == "active"
+    assert GOB_STATUS.decode(user.Status) is Status.ACTIVE
+    inactive = pygob.decode(pygob.encode({"Name": "Ada", "Status": Status.INACTIVE}, schema=UserSchema))
+    assert GOB_STATUS.decode(inactive.Status) is Status.INACTIVE
 
 
 # ---------------------------------------------------------------------------

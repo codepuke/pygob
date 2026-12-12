@@ -339,3 +339,18 @@ def test_default_kind_codec_does_not_decode_binary_values():
     dec = Decoder(io.BytesIO(data))
     dec.register_codec("UUID", UUIDCodec.decode)
     assert dec.decode() == GobEncoded("UUID", UUID_A.bytes, "binary")
+
+
+def test_unnamed_marshaler_value_stays_gob_encoded():
+    """Go's PtrEvent{At: &t}: a time.Time reached through a pointer arrives with
+    no type name, so no codec claims it, DEFAULT_CODECS included. Its bytes are
+    still a time.Time, which TimeCodec decodes by hand, and it re-encodes as it
+    came."""
+    data, spec = load_testdata("marshaler_unnamed")
+    event = pygob.decode(data, codecs=DEFAULT_CODECS)
+    assert isinstance(event.At, GobEncoded)
+    assert (event.At.type_name, event.At.kind) == ("", "gob")
+    when = TimeCodec.decode(event.At.data)
+    assert when == datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert int(when.timestamp()) == spec["unix"]
+    assert pygob.decode(pygob.encode(event), codecs=DEFAULT_CODECS) == event
