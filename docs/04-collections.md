@@ -61,9 +61,12 @@ a list as an array.
 
 :::examples encode-array
 
-The fixed length is not preserved on the decoded value: a Go `[3]int` decodes to
-an ordinary 3-element Python `list`. Re-encoding with the correct `array_length`
-(or a schema using `ArrayOf`) restores it.
+A Go `[3]int` decodes to an ordinary 3-element Python `list`. Where the array
+sits in a struct, the struct's decoded schema keeps its type, `ArrayOf(GOB_INT,
+3)`, so the struct re-encodes with the array as it came. An array map key
+decodes to a `tuple`, which encodes as an array of its length. Only a top-level
+array comes back as a bare `list`, which encodes as a slice unless
+`array_length` is given.
 
 ## Empty collections
 
@@ -74,7 +77,7 @@ must be stated explicitly.
 
 ## Structs inside collections
 
-A dict is ambiguous — it could be a map or a struct — so a collection of structs
+A dict is ambiguous (it could be a map or a struct), so a collection of structs
 needs `elem_type` naming the struct's schema.
 
 :::examples slice-of-structs

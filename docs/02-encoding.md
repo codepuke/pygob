@@ -6,13 +6,13 @@ title: Encoding Values
 
 ## Scalars
 
-Scalars encode from native Python types. `UInt` is the only wrapper type pygob
-defines, and it exists for one reason: Python's `int` cannot say whether a value
-is meant to be a Go `int` or a Go `uint`.
+Scalars encode from native Python types. The one scalar that needs a wrapper is
+an unsigned integer: Python's `int` cannot say whether a value is meant to be a
+Go `int` or a Go `uint`, so `UInt` marks the unsigned ones.
 
 :::examples encode-scalars
 
-`UInt` subclasses `int`, so it behaves like an `int` everywhere else — arithmetic,
+`UInt` subclasses `int`, so it behaves like an `int` everywhere else: arithmetic,
 comparison, and use as a dict key all work unchanged.
 
 ## Three ways to describe a struct
@@ -67,7 +67,7 @@ class Point:
 class Person:
     Name: str
     Age: int
-    Location: Point    # nested struct — schema auto-derived
+    Location: Point    # nested struct: its schema is derived too
 ```
 
 To put an `@gobstruct` instance in an interface field, register the name the Go
@@ -76,7 +76,11 @@ side registered its type under; see [Interface Values](06-interfaces.md#gobstruc
 ### 3. Re-encoding a decoded `GobStruct`
 
 A `GobStruct` carries its schema internally, so a value decoded from a Go-produced
-stream can be re-encoded with no additional setup:
+stream can be re-encoded with no additional setup. That includes its interface
+fields when they hold structs, which keep their Go names; an interface field
+holding any other value comes back as the plain value, and needs a
+[`GobInterface`](06-interfaces.md#any-other-value-gobinterface) to be
+re-encoded.
 
 ```python
 from pygob import Decoder, Encoder
@@ -122,7 +126,7 @@ Go carries such a schema already, and re-encodes as it is.
 
 Gob transmits struct fields as delta-encoded (field number, value) pairs, and
 skips any field holding its type's zero value. This is a wire-format property,
-not a pygob optimisation — the decoder fills the field back in.
+not a pygob optimisation; the decoder fills the field back in.
 
 :::examples zero-fields-omitted
 

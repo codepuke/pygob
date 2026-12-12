@@ -2,7 +2,7 @@
 
 A pure-Python encoder and decoder for Go's [`encoding/gob`](https://pkg.go.dev/encoding/gob) binary serialization format. No dependencies beyond the standard library.
 
-Any byte stream produced by Go's `encoding/gob` decodes correctly in Python. Any byte stream produced by pygob decodes correctly in Go.
+pygob is a port of `encoding/gob` that interoperates with Go both ways, within the limits stated in [Decoding Values](docs/03-decoding.md#limits) and under [Limitations](#limitations): a stream Go's encoder writes decodes in Python, and a stream pygob writes decodes in Go. Its tests check both directions against Go itself. To look inside a gob stream without writing code, see [gobspect](https://github.com/codepuke/gobspect) and its command-line tool, [gq](https://github.com/codepuke/gobspect/blob/main/cmd/gq/docs/00-overview.md). The full documentation is in [docs/](docs/00-overview.md).
 
 ## Table of Contents
 
@@ -120,7 +120,7 @@ class Point:
 class Person:
     Name: str
     Age: int
-    Location: Point    # nested struct — schema auto-derived
+    Location: Point    # nested struct: its schema is derived too
 
 buf = io.BytesIO()
 enc = Encoder(buf)
@@ -130,7 +130,7 @@ enc.encode(Person(Name="Alice", Age=30, Location=Point(X=10, Y=20)))
 
 ### 3. GobStruct (decode → re-encode)
 
-`GobStruct` instances carry their schema internally, so decoded values can be re-encoded without any additional setup.
+`GobStruct` instances carry their schema internally, so decoded values can be re-encoded without any additional setup. That includes interface fields holding structs, which keep their Go names (`go_name`); an interface field holding any other value decodes to the plain value, and needs a `GobInterface` to be re-encoded (see [Interface values](#interface-values)).
 
 ```python
 from pygob import Decoder, Encoder
@@ -176,7 +176,7 @@ encode({"one": 1, "two": 2})                   # type inferred as map[string]int
 # Array (fixed-length)
 encode([10, 20, 30], array_length=3)           # [3]int
 
-# Slice of structs — provide elem_type
+# Slice of structs: provide elem_type
 PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
 encode([{"X": 1, "Y": 2}, {"X": 3, "Y": 4}], elem_type=PointSchema)
 
@@ -229,7 +229,7 @@ class Stats:
 
 ## Stream-oriented API
 
-For encoding or decoding multiple values to the same stream — as Go's `encoding/gob` is designed to do — use `Encoder` and `Decoder` directly:
+For encoding or decoding multiple values to the same stream, as Go's `encoding/gob` is designed to do, use `Encoder` and `Decoder` directly:
 
 ```python
 from pygob import Encoder, Decoder, Schema, GOB_INT
@@ -246,16 +246,17 @@ enc.encode({"X": 3, "Y": 4}, schema=PointSchema)
 # Decode multiple values from the same stream
 buf.seek(0)
 dec = Decoder(buf)
-p1 = dec.decode()   # GobStruct(X=1, Y=2)
-p2 = dec.decode()   # GobStruct(X=3, Y=4)
+p1 = dec.decode()   # GobStruct('Point', X=1, Y=2)
+p2 = dec.decode()   # GobStruct('Point', X=3, Y=4)
 ```
 
 `decode()` raises `EndOfStreamError` when the stream is exhausted. To read until end-of-stream, wrap in a try/except:
 
 ```python
-from pygob import Decoder, EndOfStreamError
 import io
+from pygob import Decoder, EndOfStreamError, encode
 
+buf = io.BytesIO(encode(1) + encode(2) + encode(3))   # a stream of three values
 dec = Decoder(buf)
 records = []
 try:
@@ -336,7 +337,7 @@ A nil interface decodes as `None`, and `None` encodes as one, in a field, an ele
 
 ## GobEncoder / BinaryMarshaler types
 
-Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, raw_bytes, kind)`, where `kind` is `"gob"`, `"binary"` or `"text"`. The encoder writes a `GobEncoded` back verbatim, with its kind, so such values round-trip exactly. pygob ships built-in codecs for the most common types.
+Go types implementing `GobEncoder`, `BinaryMarshaler`, or `TextMarshaler` (e.g. `time.Time`, `uuid.UUID`) decode as `GobEncoded(type_name, data, kind)`, where `kind` is `"gob"`, `"binary"` or `"text"`. Go prefers `GobEncoder`, then `BinaryMarshaler`, so `time.Time`, which implements both, is `"gob"`; Go itself never writes or reads the text kind ([golang.org/issue/6760](https://go.dev/issue/6760)). The encoder writes a `GobEncoded` back verbatim, with its kind, so such values round-trip exactly. pygob ships built-in codecs for the most common types.
 
 ### Built-in codecs
 
@@ -349,7 +350,8 @@ with open("data.gob", "rb") as f:
     t = dec.decode()   # time.Time → datetime.datetime, uuid.UUID → uuid.UUID
 
 # Or with the convenience function
-t = pygob.decode(data, codecs=pygob.DEFAULT_CODECS)
+with open("data.gob", "rb") as f:
+    t = pygob.decode(f.read(), codecs=pygob.DEFAULT_CODECS)
 ```
 
 `DEFAULT_CODECS` includes:
@@ -376,6 +378,9 @@ enc.encode_gob_encoded(uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8"), "UUID"
 In a struct, describe a marshaler field with `Marshaler(type_name, kind)`. Its value may be a `GobEncoded`, or a value the type's codec encodes. Structs decoded from Go carry these descriptors, so they re-encode with or without codecs:
 
 ```python
+import uuid
+from datetime import datetime, timezone
+import pygob
 from pygob import Marshaler, Schema
 
 # Go: type Event struct { At time.Time; ID uuid.UUID }
@@ -388,7 +393,9 @@ data = pygob.encode(
 )
 ```
 
-The time codec accepts exactly what Go's `time.Time.UnmarshalBinary` accepts (15-byte version 1, and 16-byte version 2 for zone offsets with seconds); anything else raises `GobDecodeError`. A valid time that `datetime` cannot hold (a year outside 1-9999, an offset of 24 hours or more) decodes to its `GobEncoded`, which re-encodes unchanged. A custom codec's decode function can do the same by raising `pygob.Unrepresentable`.
+The time codec accepts exactly what Go's `time.Time.UnmarshalBinary` accepts (15-byte version 1, and 16-byte version 2 for zone offsets with seconds); anything else raises `GobDecodeError`. A valid time that `datetime` cannot hold (a year outside 1-9999, an offset of 24 hours or more) decodes to its `GobEncoded`, which re-encodes unchanged. A custom codec's decode function can do the same by raising `pygob.Unrepresentable`. Encoding, an offset Go cannot write (a fraction of a second, or -60 to -119 seconds, whose minutes would be Go's UTC marker, -1) raises `GobEncodeError`.
+
+Codecs are looked up by the type name the stream sends, and Go does not always send one: it omits it for a marshaler reached through a pointer (a `*time.Time` field, `Encode(&t)`), for map keys and values and for array elements, and once a Go process has sent a type that way, it sends it unnamed everywhere. Such a value decodes to a `GobEncoded` named `""`, which no codec claims. Its bytes are still the type's, so decode them yourself when you know what the field holds, as in `TimeCodec.decode(event.At.data)` (`from pygob.codecs import TimeCodec`). See [Values without a type name](docs/07-custom-types.md#values-without-a-type-name), and gobspect's [opaque types reference](https://github.com/codepuke/gobspect/blob/main/docs/02-opaque-types.md) for when Go sends the name.
 
 ### Custom codecs
 
@@ -422,22 +429,23 @@ A codec's kind, `marshaler_type`, names the Go method that writes the bytes: `"g
 
 ## Named primitive types (SemanticType)
 
-Go supports named types over primitives — `type Duration int64`, `type Status string`, `type Celsius float64`. These encode as their underlying primitive on the wire, but the Python side may want a richer representation. Use `SemanticType` to define the mapping:
+Go supports named types over primitives: `type Duration int64`, `type Status string`, `type Celsius float64`. These encode as their underlying primitive, and nothing on the wire tells them apart from it, so they decode as the plain primitive. For encoding, `SemanticType` maps the primitive to a richer Python type: `encode` converts for the wire, and `zero` is the Python value that stands for Go's zero value, which the encoder omits. Its `decode` is for your own code to call on a decoded field, as in `GOB_STATUS.decode(user.Status)`:
 
 ```python
 import enum
-from pygob import SemanticType, GOB_STRING, register_semantic_type, Schema, encode
+from pygob import SemanticType, GOB_STRING, register_semantic_type, Schema, encode, decode
 
 class Status(enum.Enum):
+    unset = ""          # Go's zero value for a string type
     active = "active"
     inactive = "inactive"
 
 GOB_STATUS = SemanticType(
     wire_type=GOB_STRING,
     python_type=Status,
-    encode=lambda s: s.value,   # Status → str for the wire
-    decode=Status,              # str → Status when decoding (future)
-    zero=Status.active,
+    encode=lambda s: s.value,   # Status to str, for the wire
+    decode=Status,              # str to Status, when you call it
+    zero=Status.unset,
 )
 
 # Register so @gobstruct can infer it from annotations
@@ -445,26 +453,39 @@ register_semantic_type(Status, GOB_STATUS)
 
 UserSchema = Schema("User", Name=GOB_STRING, Status=GOB_STATUS)
 data = encode({"Name": "alice", "Status": Status.active}, schema=UserSchema)
+
+user = decode(data)
+print(user.Status)                      # active: the plain string
+print(GOB_STATUS.decode(user.Status))   # Status.active
 ```
 
-With `register_semantic_type`, `@gobstruct` picks up the annotation automatically:
+`zero` must be the Python value that means Go's zero value (`""`, `0`): a value equal to it is not sent, and Go reads the field as zero. With `register_semantic_type`, `@gobstruct` picks up the annotation automatically:
 
 ```python
+import enum
 from dataclasses import dataclass
-from pygob import gobstruct
+from pygob import gobstruct, register_semantic_type, SemanticType, GOB_STRING
+
+class Status(enum.Enum):
+    unset = ""
+    active = "active"
+
+register_semantic_type(Status, SemanticType(
+    wire_type=GOB_STRING, python_type=Status, encode=lambda s: s.value, decode=Status, zero=Status.unset,
+))
 
 @gobstruct("User")
 @dataclass
 class User:
     Name: str
-    Status: Status   # resolved to GOB_STATUS via register_semantic_type
+    Status: Status   # resolved to the registered SemanticType
 ```
 
-`GOB_DURATION` is a built-in `SemanticType` — see below.
+`GOB_DURATION` is a built-in `SemanticType`; see below.
 
 ### time.Duration
 
-Go's `time.Duration` is a plain `int64` (nanoseconds) on the wire — no BinaryMarshaler, no GobEncoder.
+Go's `time.Duration` is a plain `int64` (nanoseconds) on the wire: no BinaryMarshaler, no GobEncoder.
 
 **Encoding** (Python→Go): use `GOB_DURATION` in a schema or `@gobstruct` annotation. pygob converts `timedelta` to nanoseconds automatically:
 
@@ -512,8 +533,11 @@ enc.Encode(Point{22, 33})
 ```
 
 ```python
-# Python
-result = pygob.decode(buf_bytes)
+# Python, reading the bytes Go wrote to point.gob
+import pygob
+
+with open("point.gob", "rb") as f:
+    result = pygob.decode(f.read())
 assert result.X == 22
 assert result.Y == 33
 assert result.gob_type == "Point"
@@ -523,6 +547,8 @@ assert result.gob_type == "Point"
 
 ```python
 # Python
+import pygob
+
 PointSchema = pygob.Schema("Point", X=pygob.GOB_INT, Y=pygob.GOB_INT)
 data = pygob.encode({"X": 22, "Y": 33}, schema=PointSchema)
 ```
@@ -538,6 +564,10 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&p)
 ### Nested structs
 
 ```python
+from dataclasses import dataclass
+import pygob
+from pygob import gobstruct
+
 @gobstruct("Point")
 @dataclass
 class Point:
@@ -594,16 +624,17 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 - **Strings that are not UTF-8 are an error by default.** A Go `string` may hold any bytes. Pass `string_errors="surrogateescape"` to `Decoder` or `decode()` to keep them (the encoder writes them back unchanged), or `string_errors="replace"` for U+FFFD.
 - **Map ordering.** Go map iteration order is random, so byte-level comparison of map-containing gob streams is not reliable. Decode and compare values instead.
 - **Arbitrary-precision integers.** Python `int` is unbounded; gob is bounded to 64-bit integers. Values exceeding 64 bits will decode correctly in Python but will not be accepted by a standard Go decoder.
-- **`time.Duration` decodes as `int`.** Go `time.Duration` is a plain `int64` (nanoseconds) on the wire — no BinaryMarshaler, no GobEncoder. When decoding Go-generated gob without a schema, Duration fields arrive as Python `int`. Use `pygob.codecs.duration_to_timedelta()` to convert. For encoding, annotate the schema field with `GOB_DURATION` (or use a `timedelta` annotation in a `@gobstruct` dataclass) and pygob handles the conversion automatically.
+- **`time.Duration` decodes as `int`.** Go `time.Duration` is a plain `int64` (nanoseconds) on the wire, with no marshaler. When decoding Go-generated gob without a schema, Duration fields arrive as Python `int`. Use `pygob.codecs.duration_to_timedelta()` to convert. For encoding, annotate the schema field with `GOB_DURATION` (or use a `timedelta` annotation in a `@gobstruct` dataclass) and pygob handles the conversion automatically.
 - **Schema evolution.** Adding or removing struct fields is safe: unknown fields from Go are silently ignored; missing fields are filled with zero values. This is a gob protocol guarantee that pygob inherits automatically.
 
 ## Exceptions
 
 ```python
-from pygob import GobError, GobDecodeError, GobEncodeError
+import pygob
+from pygob import GobDecodeError
 
 try:
-    pygob.decode(bad_bytes)
+    pygob.decode(b"\x03\x04\x00")   # a message cut short
 except GobDecodeError as e:
     print("decode failed:", e)
 ```
@@ -612,16 +643,16 @@ except GobDecodeError as e:
 
 ```
 GobError (base)
-├── GobDecodeError   (truncated stream, unknown type ID, malformed data, nesting too deep)
+├── GobDecodeError   (truncated stream, unknown type ID, malformed data, a limit reached)
 │   └── EndOfStreamError   (the stream ended cleanly, where a value would begin)
-└── GobEncodeError   (unsupported type, missing required fields, schema error)
+└── GobEncodeError   (unsupported value, value that does not match its schema, no codec or no name)
 ```
 
 | Exception | When raised |
 |---|---|
-| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values that overdraw the zero-value budget (see [Limits](docs/03-decoding.md#limits)) |
+| `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values that overdraw the zero-value budget (see [Limits](docs/03-decoding.md#limits)), a codec that rejects its bytes |
 | `EndOfStreamError` | `decode()` called after the last value of a cleanly ended stream |
-| `GobEncodeError` | Type mismatch, missing required fields |
+| `GobEncodeError` | A value of a type pygob cannot encode or cannot infer, a value that does not match its schema, a marshaler value with no codec, a value in an interface with no Go type name |
 
 ---
 
@@ -631,13 +662,13 @@ GobError (base)
 
 ```
 pygob/
-├── __init__.py      # Public API
+├── __init__.py      # Public API, encode() and decode()
 ├── codec.py         # Unsigned/signed int, float, string, bytes encode/decode
 ├── wire.py          # Bootstrap type IDs, wireType struct definitions and decoding
 ├── types.py         # GobStruct, FrozenGobStruct, Schema, @gobstruct, UInt, SemanticType,
 │                    # SliceOf, MapOf, ArrayOf, Marshaler, GobEncoded, GobInterface
 ├── codecs.py        # Built-in codecs (time.Time, uuid.UUID) and Unrepresentable
-├── decoder.py       # Decoder: stream framing, type registry, value decoding
+├── decoder.py       # Decoder: stream framing, type registry, value decoding, limits
 └── encoder.py       # Encoder: stream framing, type emission, value encoding
 
 tests/
@@ -647,11 +678,14 @@ tests/
 │   └── main.go            # Go program: reads gob from stdin, returns JSON result
 ├── testdata/              # Generated fixtures (.gob + .json pairs, committed)
 ├── conftest.py            # Fixtures: testdata loader, go_verify subprocess helper
-├── test_codec.py          # Low-level encode/decode (uint, int, float, …)
-├── test_decoder.py        # Full message decoding against Go-generated .gob files
-├── test_encoder.py        # Encoding + Python round-trip tests
-├── test_go_verify.py      # Cross-validation: Python encodes → Go decodes
-└── test_types.py          # GobStruct, Schema, @gobstruct, SliceOf/MapOf/ArrayOf
+├── test_decoder.py        # Decoding Go-generated .gob files
+├── test_encoder.py        # Encoding, and Python round trips
+├── test_go_verify.py      # Cross-validation: Python encodes, Go decodes
+├── test_integration.py    # Every fixture against its .json sidecar
+├── test_error_handling.py # Malformed and hostile input, the limits
+├── test_examples.py       # The snippets shown on codepuke.com
+├── test_docs.py           # Every Python block in this README and docs/ runs
+└── test_*.py              # Codec, wire, types, interfaces, map keys, marshalers, strings
 ```
 
 ### Running tests
@@ -669,7 +703,7 @@ uv run pytest tests/test_go_verify.py   # Go cross-validation (requires go on PA
 go -C tests run generate_testdata.go
 ```
 
-The Go code lives in its own module under `tests/` (`tests/go.mod`), so run Go commands there. This writes `.gob` and `.json` sidecar files to `tests/testdata/`. The output is deterministic, so regenerating changes nothing unless the generator changed. Commit both — the `.gob` files are the ground truth for decoder tests, and the `.json` files describe expected decoded values.
+The Go code lives in its own module under `tests/` (`tests/go.mod`), so run Go commands there. This writes `.gob` and `.json` sidecar files to `tests/testdata/`. The output is deterministic, so regenerating changes nothing unless the generator changed. Commit both: the `.gob` files are the ground truth for decoder tests, and the `.json` files describe expected decoded values.
 
 To manually test the Go verifier:
 
@@ -680,37 +714,23 @@ go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob
 
 ### Three layers of validation
 
-1. **Go → Python (decoder tests):** `tests/test_decoder.py` decodes Go-generated `.gob` files and asserts against the `.json` sidecars. Catches bugs in the Python decoder.
+1. **Go → Python (decoder tests):** `tests/test_decoder.py` and `tests/test_integration.py` decode Go-generated `.gob` files and assert against the `.json` sidecars. Catches bugs in the Python decoder.
 
-2. **Python → Python (round-trip tests):** `tests/test_encoder.py` encodes a Python value, decodes it back, and asserts values match. Catches asymmetric encoder/decoder bugs — but not symmetric ones.
+2. **Python → Python (round-trip tests):** `tests/test_encoder.py` encodes a Python value, decodes it back, and asserts values match. Catches asymmetric encoder/decoder bugs, but not symmetric ones.
 
-3. **Python → Go (cross-validation tests):** `tests/test_go_verify.py` encodes a Python value and pipes the bytes to `go run ./go_verify` in `tests/`. This is the authoritative proof that Python produces Go-compatible output. Tests are skipped (not failed) when Go is not on `PATH`, so they never break CI in Go-free environments.
+3. **Python → Go (cross-validation tests):** `tests/test_go_verify.py` and others encode a Python value and pipe the bytes to `go run ./go_verify` in `tests/`. This is the authoritative proof that Python produces Go-compatible output. Tests are skipped (not failed) when Go is not on `PATH`, so they never break CI in Go-free environments.
 
-### Why byte-level comparison is limited to scalars and struct_simple
+### Why byte-level comparison is limited to scalars
 
 Go's `encoding/gob` maintains a **global** type registry within a process. Type IDs accumulate across encoder instances: if `generate_testdata.go` encodes `Point` first, then `MixedStruct`, then `NestedStruct`, they get IDs 64, 65, 66 in that process, starting from Go's `firstUserId`, which is 64.
 
 Python's `Encoder` always starts fresh at `FIRST_USER_ID = 65`. Go accepts any type ID from 64 up, so the difference is harmless, but a standalone Python encode of any struct assigns it ID 65, which differs from the ID Go gives the same type.
 
-Consequence: byte-level comparison against Go-generated `.gob` files is reliable for:
-- All scalars (no user type IDs involved)
-
-For all other struct types, maps, slices of structs, and nested types, use the `go_verify` cross-validation tests. They pipe Python-encoded bytes into a live Go decoder and are completely unaffected by type ID values.
-
-### Cross-language design intent
-
-pygob's type descriptor model — `SliceOf`, `MapOf`, `ArrayOf`, `GOB_INT`, `GOB_STRING`, etc. — is designed to map cleanly to generic types in statically-typed languages. The goal is that sister libraries in C# and TypeScript use the same names and concepts:
-
-| Concept | Python | TypeScript | C# |
-|---|---|---|---|
-| Slice descriptor | `SliceOf(GOB_INT)` | `SliceOf<GobType>` | `SliceOf<int>` |
-| Map descriptor | `MapOf(GOB_STRING, GOB_INT)` | `MapOf<K, V>` | `MapOf<TKey, TValue>` |
-| Unsigned int | `UInt(n)` (subclasses `int`) | branded `UInt` number | native `uint` |
-| Schema | `Schema("Point", X=GOB_INT)` | `Schema` class | `Schema` class |
-
-The mental model transfers directly across languages: the concept is the same, the idiom is language-native.
+Consequence: byte-level comparison against Go-generated `.gob` files is reliable only for scalars, which involve no user type IDs. For struct types, maps, slices of structs and nested types, use the `go_verify` cross-validation tests. They pipe Python-encoded bytes into a live Go decoder and are completely unaffected by type ID values.
 
 ## Related projects
 
-- [gobdotnet](https://github.com/codepuke/gobdotnet) — C# port, shares testdata and the same mental model.
-- [encoding/gob](https://pkg.go.dev/encoding/gob) — Go's standard library implementation, the authoritative wire format specification.
+- [gobts](https://github.com/codepuke/gobts): the TypeScript and JavaScript port.
+- [gobdotnet](https://github.com/codepuke/gobdotnet): the C# and .NET port.
+- [gobspect](https://github.com/codepuke/gobspect): a Go library that decodes any gob stream without its types, with the [gq](https://github.com/codepuke/gobspect/blob/main/cmd/gq/docs/00-overview.md) command-line tool and a [wire-format reference](https://github.com/codepuke/gobspect/blob/main/docs/03-wire-format.md).
+- [encoding/gob](https://pkg.go.dev/encoding/gob): Go's standard library implementation, the authoritative wire format specification.

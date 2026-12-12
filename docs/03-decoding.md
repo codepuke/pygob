@@ -6,9 +6,9 @@ title: Decoding Values
 
 ## What comes back
 
-Decoding produces plain Python types. There is no wrapper class to unwrap and no
-schema to supply — a gob stream carries its own type definitions inline, so it is
-fully self-describing.
+Decoding produces plain Python types wherever it can, and needs no schema: a gob
+stream carries its own type definitions inline, so it is fully
+self-describing.
 
 ```python
 import pygob
@@ -18,9 +18,11 @@ with open("my_file.gob", "rb") as f:
 ```
 
 Scalars decode to `int`, `float`, `bool`, `str`, `bytes`, and `complex`; slices
-and arrays to `list`; maps to `dict`. The one rich type is `GobStruct`. A map
+and arrays to `list`; maps to `dict`; structs to `GobStruct`; and a value of a
+Go marshaler type, such as `time.Time`, to a `GobEncoded`, unless a codec turns
+it into a Python value (see [Custom & Named Types](07-custom-types.md)). A map
 key is decoded hashable, so a struct key is a `FrozenGobStruct` and an array key
-a `tuple` (see [Collections](collections)).
+a `tuple` (see [Collections](04-collections.md#struct-array-and-marshaler-keys)).
 
 ## `GobStruct`
 
@@ -29,16 +31,18 @@ attribute access, and additionally knows its Go type name.
 
 :::examples decode-struct
 
-`GobStruct` supports the dict protocol — `len()`, `in`, iteration, `.keys()`,
+`GobStruct` supports the dict protocol: `len()`, `in`, iteration, `.keys()`,
 `.values()`, `.items()`, `.get()`, `dict(...)` conversion, and `==` against
 either another `GobStruct` or a plain dict. It also carries `.gob_schema`, the
 full field schema, which is what allows a decoded value to be re-encoded without
-any additional configuration.
+any additional configuration, and, for a struct that came out of an interface,
+`.go_name`, the name its type was registered under in Go (see
+[Interface Values](06-interfaces.md)).
 
 ## Signedness
 
 Go `int` and Go `uint` both decode to a plain Python `int`. The distinction is
-tracked in the type registry during decoding, not carried on the value — Python
+tracked in the type registry during decoding, not carried on the value: Python
 has one integer type, and inventing a second one for decoded values would make
 every downstream comparison and arithmetic operation surprising. When
 re-encoding, use `UInt` to restore the unsigned encoding.
@@ -75,6 +79,7 @@ ended cleanly.
 import pygob
 from pygob import GobDecodeError
 
+bad_bytes = b"\x03\x04\x00"   # a message cut short
 try:
     pygob.decode(bad_bytes)
 except GobDecodeError as e:
@@ -82,7 +87,7 @@ except GobDecodeError as e:
 ```
 
 End-of-stream raising rather than returning a sentinel is what makes the
-[read-until-exhausted loop](streams) work.
+[read-until-exhausted loop](05-streams.md#decoding-until-the-stream-is-exhausted) work.
 
 ## Untrusted input
 

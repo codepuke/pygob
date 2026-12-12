@@ -48,8 +48,11 @@ title: Type Mapping & Limitations
   round-trips.
 - **No channel, function, or unexported fields.** Go's `encoding/gob` rejects
   these itself; pygob follows suit.
-- **Array length is not preserved on decoded values.** Go `[3]int` decodes to a
-  3-element `list`; re-encoding with the right schema restores the annotation.
+- **A top-level array decodes to a plain `list`.** Go's `[3]int` decodes to a
+  3-element `list`, which encodes as a slice unless `array_length` is given.
+  An array inside a struct keeps its length in the decoded schema
+  (`ArrayOf`), and an array map key decodes to a `tuple`, so both re-encode as
+  arrays.
 - **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can
   hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0`
   (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and
@@ -63,8 +66,8 @@ title: Type Mapping & Limitations
 - **Arbitrary-precision integers.** Python's `int` is unbounded; gob is bounded
   to 64 bits. Values wider than 64 bits round-trip within pygob but will not be
   accepted by a standard Go decoder.
-- **`time.Duration` decodes as `int`.** Nothing on the wire marks it — see
-  [Custom & Named Types](custom-types).
+- **`time.Duration` decodes as `int`.** Nothing on the wire marks it; see
+  [Custom & Named Types](07-custom-types.md#timeduration).
 - **Schema evolution is safe.** Unknown fields arriving from Go are ignored;
   missing fields decode as zero. This is a gob protocol guarantee that pygob
   inherits rather than implements.
@@ -82,6 +85,7 @@ GobError (base)
 import pygob
 from pygob import GobError, GobDecodeError, GobEncodeError
 
+bad_bytes = b"\x03\x04\x00"   # a message cut short
 try:
     pygob.decode(bad_bytes)
 except GobDecodeError as e:
