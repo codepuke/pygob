@@ -11,12 +11,14 @@ Usage with constructor kwarg (recommended)::
     from pygob.codecs import TimeCodec
     dec = pygob.Decoder(f, codecs={"Time": TimeCodec})
 
-Usage with register_codec (post-construction)::
+Usage with register_codec (post-construction), giving the kind unless it
+is "gob"::
 
     dec.register_codec("Time", TimeCodec.decode)
     enc.register_codec("Time", TimeCodec.encode)
+    dec.register_codec("UUID", UUIDCodec.decode, marshaler_type="binary")
 
-Duration helpers (time.Duration is a plain int64 in gob — no codec needed).
+Duration helpers (time.Duration is a plain int64 in gob, so no codec is needed).
 For encoding, use GOB_DURATION in a schema or timedelta annotation in @gobstruct.
 For decoding Go-generated gob, convert the raw int manually::
 
@@ -45,12 +47,17 @@ class Codec:
         dec = Decoder(f, codecs=DEFAULT_CODECS)
         enc = Encoder(buf, codecs=DEFAULT_CODECS)
 
-    *marshaler_type* controls which gob wire type variant is emitted when
-    encoding.  Match the Go implementation:
+    *marshaler_type* is the Go interface whose method writes the bytes, and
+    must match the Go type.  The encoder writes values with that kind, and
+    the decoder applies the codec only to values of that kind; a value of
+    another kind stays a ``GobEncoded``:
 
-    * ``"gob"``    — type implements ``GobEncoder`` (wire field 4, the default)
-    * ``"binary"`` — type implements ``encoding.BinaryMarshaler`` (wire field 5)
-    * ``"text"``   — type implements ``encoding.TextMarshaler`` (wire field 6)
+    * ``"gob"``: the type implements ``GobEncoder`` (wire field 4, the default)
+    * ``"binary"``: it implements ``encoding.BinaryMarshaler`` (wire field 5)
+    * ``"text"``: it implements ``encoding.TextMarshaler`` (wire field 6)
+
+    Go prefers ``GobEncoder``, then ``BinaryMarshaler``, so ``time.Time``,
+    which implements both, is ``"gob"``, and ``uuid.UUID`` is ``"binary"``.
     """
 
     decode: Callable[[bytes], Any]

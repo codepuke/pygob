@@ -132,6 +132,30 @@ with open("scalar_time.gob", "rb") as f:
     t = dec.decode()
 ```
 
+A codec has a kind, `marshaler_type`, as a `Marshaler` field does: `"gob"`
+(the default), `"binary"` or `"text"`. It names the Go method that writes the
+bytes, so it must match the Go type, on both sides. The encoder writes values
+with the codec's kind, and the decoder applies a codec only to values of its
+kind; a value of another kind stays a `GobEncoded`. So a codec for a
+`BinaryMarshaler`, such as `uuid.UUID`, needs `marshaler_type="binary"`:
+left at the default, it decodes none of the type's values. `register_codec`
+takes the same argument on `Decoder` and on `Encoder`:
+
+```python
+import io
+import uuid
+import pygob
+from pygob import Decoder, GobEncoded
+from pygob.codecs import UUIDCodec
+
+ident = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+data = pygob.encode(GobEncoded("UUID", ident.bytes, "binary"))
+
+dec = Decoder(io.BytesIO(data))
+dec.register_codec("UUID", UUIDCodec.decode, marshaler_type="binary")
+print(dec.decode())   # 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+```
+
 A decode function raises an exception for bytes that are not a valid value,
 which surfaces as `GobDecodeError`. For bytes that are valid but that its Python
 type cannot hold, it raises `pygob.Unrepresentable` instead, and the decoder

@@ -263,7 +263,7 @@ def test_custom_codec_unrepresentable_falls_back():
             raise Unrepresentable("too big")
         return data[0]
 
-    codecs = {"Small": pygob.Codec(decode=decode_small, encode=bytes)}
+    codecs = {"Small": pygob.Codec(decode=decode_small, encode=bytes, marshaler_type="binary")}
     assert pygob.decode(pygob.encode(GobEncoded("Small", b"\x07", "binary")), codecs=codecs) == 7
     big = GobEncoded("Small", b"\x07\x08", "binary")
     assert pygob.decode(pygob.encode(big), codecs=codecs) == big
@@ -308,3 +308,34 @@ def test_gob_encoded_elements_infer_their_type():
 def test_register_codec_rejects_unknown_kind():
     with pytest.raises(ValueError, match="marshaler kind"):
         Encoder(io.BytesIO()).register_codec("T", bytes, marshaler_type="json")
+    with pytest.raises(ValueError, match="marshaler kind"):
+        Decoder(io.BytesIO()).register_codec("T", bytes, marshaler_type="json")
+    with pytest.raises(ValueError, match="marshaler kind"):
+        Decoder(io.BytesIO(), codecs={"T": pygob.Codec(bytes, bytes, marshaler_type="json")})
+
+
+@pytest.mark.parametrize("kind", ["gob", "binary", "text"])
+def test_codec_decodes_only_its_own_kind(kind: str):
+    """A codec decodes the values its kind's Go method wrote; others stay GobEncoded."""
+    others = [k for k in ("gob", "binary", "text") if k != kind]
+    via_constructor = {"UUID": pygob.Codec(UUIDCodec.decode, UUIDCodec.encode, marshaler_type=kind)}
+    for wire_kind in [kind, *others]:
+        data = pygob.encode(GobEncoded("UUID", UUID_A.bytes, wire_kind))
+        want = UUID_A if wire_kind == kind else GobEncoded("UUID", UUID_A.bytes, wire_kind)
+        assert pygob.decode(data, codecs=via_constructor) == want
+
+        dec = Decoder(io.BytesIO(data))
+        dec.register_codec("UUID", UUIDCodec.decode, marshaler_type=kind)
+        assert dec.decode() == want
+
+
+def test_default_kind_codec_does_not_decode_binary_values():
+    """A Codec left at the default kind, "gob", does not decode a BinaryMarshaler
+    such as uuid.UUID: the kind has to match the Go type, on both sides."""
+    data, _ = load_testdata("scalar_uuid")
+    gob_kind = {"UUID": pygob.Codec(decode=UUIDCodec.decode, encode=UUIDCodec.encode)}
+    assert pygob.decode(data, codecs=gob_kind) == GobEncoded("UUID", UUID_A.bytes, "binary")
+    assert pygob.decode(data, codecs=DEFAULT_CODECS) == UUID_A
+    dec = Decoder(io.BytesIO(data))
+    dec.register_codec("UUID", UUIDCodec.decode)
+    assert dec.decode() == GobEncoded("UUID", UUID_A.bytes, "binary")

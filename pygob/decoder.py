@@ -21,6 +21,7 @@ from pygob.types import (
     Marshaler,
     Schema,
     SliceOf,
+    _check_kind,
 )
 from pygob.wire import (
     ARRAY_TYPE,
@@ -199,11 +200,11 @@ class Decoder:
         }
         # Name→schema registry for interface value decoding.
         self._name_registry: dict[str, Any] = {}
-        # Name→decode_fn registry for GobEncoder/BinaryMarshaler/TextMarshaler types.
-        self._codec_registry: dict[str, Callable[[bytes], Any]] = {}
+        # Name→(kind, decode_fn) for GobEncoder/BinaryMarshaler/TextMarshaler types.
+        self._codec_registry: dict[str, tuple[str, Callable[[bytes], Any]]] = {}
         if codecs:
             for type_name, codec in codecs.items():
-                self._codec_registry[type_name] = codec.decode
+                self.register_codec(type_name, codec.decode, codec.marshaler_type)
         # Schemas for decoded structs, built once per struct type ID.
         self._schemas: dict[int, Schema] = {}
         # Zero-value templates for decoded structs, built once per struct type
@@ -239,12 +240,20 @@ class Decoder:
         """
         self._name_registry[name] = schema
 
-    def register_codec(self, type_name: str, decode_fn: Callable[[bytes], Any]) -> None:
+    def register_codec(
+        self,
+        type_name: str,
+        decode_fn: Callable[[bytes], Any],
+        marshaler_type: str = "gob",
+    ) -> None:
         """Register a custom decoder for a GobEncoder, BinaryMarshaler, or TextMarshaler type.
 
-        When the decoder encounters a value whose wire type is one of the marshaler
-        variants and its Go type name matches *type_name*, it calls *decode_fn(data)*
-        instead of returning a raw ``GobEncoded`` wrapper.
+        When the decoder meets a marshaler value whose Go type name is
+        *type_name* and whose kind is *marshaler_type*, it calls
+        *decode_fn(data)* instead of returning a raw ``GobEncoded``.  A value
+        of another kind stays a ``GobEncoded``: the kind says which Go method
+        wrote the bytes, so a decoder for one kind's bytes need not understand
+        another's.
 
         Args:
             type_name: The unqualified Go type name as it appears on the wire
@@ -253,16 +262,23 @@ class Decoder:
                 bytes.  If it raises :class:`~pygob.codecs.Unrepresentable`,
                 the decoder returns the ``GobEncoded`` instead; any other
                 exception it raises surfaces as ``GobDecodeError``.
+            marshaler_type: The Go interface that wrote the bytes: ``"gob"``
+                (GobEncoder, the default), ``"binary"`` (BinaryMarshaler) or
+                ``"text"`` (TextMarshaler), as for ``Encoder.register_codec``.
+
+        Raises:
+            ValueError: if *marshaler_type* is not one of the three.
         """
-        self._codec_registry[type_name] = decode_fn
+        self._codec_registry[type_name] = (_check_kind(marshaler_type), decode_fn)
 
     def _apply_codec(self, wt: WireType, data: bytes) -> Any:
         """Return the value of a marshaler type: its codec's result, or the ``GobEncoded``."""
         type_name = wt.common.name
         kind = _marshaler_kind(wt)
-        decode_fn = self._codec_registry.get(type_name)
-        if decode_fn is None:
+        entry = self._codec_registry.get(type_name)
+        if entry is None or entry[0] != kind:
             return GobEncoded(type_name, data, kind)
+        decode_fn = entry[1]
         try:
             return decode_fn(data)
         except Unrepresentable:

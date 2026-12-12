@@ -594,13 +594,15 @@ def test_register_codec_custom_decoder():
 
 
 def test_register_codec_method_exists():
-    """register_codec() stores the decode function without error."""
+    """register_codec() stores the decode function with its kind, "gob" by default."""
     import io
 
     dec = Decoder(io.BytesIO(b""))
     fn = lambda data: data
     dec.register_codec("SomeType", fn)
-    assert dec._codec_registry["SomeType"] is fn
+    assert dec._codec_registry["SomeType"] == ("gob", fn)
+    dec.register_codec("Other", fn, marshaler_type="binary")
+    assert dec._codec_registry["Other"] == ("binary", fn)
 
 
 def test_gob_encoded_without_codec_has_correct_unix_time():

@@ -413,6 +413,8 @@ with open("scalar_time.gob", "rb") as f:
     t = dec.decode()
 ```
 
+A codec's kind, `marshaler_type`, names the Go method that writes the bytes: `"gob"` (`GobEncoder`, the default), `"binary"` (`BinaryMarshaler`) or `"text"` (`TextMarshaler`). It must match the Go type. The encoder writes values with the codec's kind, and the decoder applies a codec only to values of its kind, so a codec for a `BinaryMarshaler` such as `uuid.UUID` needs `marshaler_type="binary"`, in `Codec(...)` or in `register_codec(...)`; left at the default, it decodes none of the type's values, which stay `GobEncoded`.
+
 ## Named primitive types (SemanticType)
 
 Go supports named types over primitives — `type Duration int64`, `type Status string`, `type Celsius float64`. These encode as their underlying primitive on the wire, but the Python side may want a richer representation. Use `SemanticType` to define the mapping:

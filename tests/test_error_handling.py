@@ -1107,7 +1107,7 @@ def test_codec_failure_is_a_decode_error():
     from pygob import DEFAULT_CODECS
 
     common = encode_uint(1) + _common("Time", _S) + encode_uint(0)
-    time_def = _define(_S, encode_uint(6) + common + encode_uint(0))  # BinaryMarshalerT
+    time_def = _define(_S, encode_uint(5) + common + encode_uint(0))  # GobEncoderT
     data = time_def + _value(_S, b"\x00" + encode_uint(3) + b"bad")
     with pytest.raises(GobDecodeError, match="codec for 'Time'") as excinfo:
         Decoder(io.BytesIO(data), codecs=DEFAULT_CODECS).decode()
