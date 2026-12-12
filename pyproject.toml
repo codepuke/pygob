@@ -19,7 +19,6 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: System :: Networking",
-    "Typing :: Typed",
 ]
 
 [project.urls]
@@ -29,6 +28,17 @@ Issues = "https://github.com/codepuke/pygob/issues"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# The sdist ships the package, its docs and tests, not the files that steer
+# development of this repository.
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/CLAUDE.md",
+    "/PRD.md",
+    "/PROGRESS.md",
+    "/uv.lock",
+    "/.claude",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

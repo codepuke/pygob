@@ -47,7 +47,7 @@ Resolved: the example passes a `GobStruct`, checked against Go.
 README "Interface values" encodes `{"Name": "box", "Value": {"X": 10, "Y": 20}}`; the encoder rejects a plain dict as an interface value ("must be a GobStruct or @gobstruct dataclass"). The docs/06 page and the `interface-values` snippet are correct.
 
 ### 6. RESOLVED (`2595828`, D9) CLAUDE.md misstates Go's firstUserId
-Resolved: CLAUDE.md, README, PRD.md and `wire.py` say 64, and why pygob's 65 is harmless.
+Resolved: CLAUDE.md, README, PRD.md (since deleted) and `wire.py` say 64, and why pygob's 65 is harmless.
 
 CLAUDE.md says user type IDs start at 65 "(Go's firstUserId constant)". Go's `const firstUserId = 64`, and its decoder rejects definitions below 64; pygob's decoder now does too. The encoder's start at 65 is harmless.
 
