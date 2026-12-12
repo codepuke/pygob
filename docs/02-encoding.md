@@ -122,6 +122,35 @@ pointer. As in Go, the encoder gives a struct type its ID before its fields'
 types, so the definition can name its own ID. A linked list or tree decoded from
 Go carries such a schema already, and re-encodes as it is.
 
+A collection can contain itself with no struct in between: Go's `type S []S`,
+`type M map[string]M` or `type A [2][]A`. A collection descriptor cannot be
+filled in after it is made, so give it its element as a callable of no
+arguments instead, which it calls the first time the element is needed:
+
+```python
+from pygob import ArrayOf, MapOf, Schema, SliceOf, GOB_STRING, encode, decode
+
+S: SliceOf = SliceOf(lambda: S)              # Go: type S []S
+M: MapOf = MapOf(GOB_STRING, lambda: M)      # Go: type M map[string]M
+A: ArrayOf = ArrayOf(lambda: SliceOf(A), 2)  # Go: type A [2][]A
+
+# Go: type Cycles struct { S S; M M; A A }
+CyclesSchema = Schema("Cycles", S=S, M=M, A=A)
+data = encode({"S": [[], [[]]], "M": {"a": {}}, "A": [[], []]}, schema=CyclesSchema)
+print(decode(data).S)                  # [[], [[]]]
+
+print(decode(encode([[], [[]]], elem_type=S)))   # a top-level S: [[], [[]]]
+```
+
+`SliceOf` and `ArrayOf` take the callable for their element, and `MapOf` for its
+values; a map key cannot be a slice or a map in Go. The annotations are for type
+checkers, which cannot infer the type of a name used in its own definition.
+Such a collection gets its
+type ID when the encoder comes back to it while describing its element, as in
+Go, and two descriptors built this way are equal when they describe the same
+type. A collection like these decoded from Go carries such a descriptor already,
+and re-encodes as it is.
+
 ## Zero-valued fields are omitted
 
 Gob transmits struct fields as delta-encoded (field number, value) pairs, and

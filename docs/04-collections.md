@@ -125,7 +125,10 @@ StatsSchema = Schema(
 
 Every descriptor a schema field takes (a `GOB_*` constant, a `Schema`,
 `SliceOf`, `MapOf`, `ArrayOf`, `Marshaler` or `SemanticType`) is a
-`pygob.FieldType`, the type to annotate your own code with.
+`pygob.FieldType`, the type to annotate your own code with. A collection that
+contains itself, such as Go's `type S []S`, takes its element as a callable:
+`S: SliceOf = SliceOf(lambda: S)` (see
+[Recursive types](02-encoding.md#recursive-types)).
 
 With `@gobstruct`, the equivalent annotations are inferred:
 

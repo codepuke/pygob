@@ -77,6 +77,12 @@ class Encoder:
         # Struct schemas with an empty name, keyed by identity; held here so
         # their ids stay unique (see _struct_key).
         self._anonymous: list[Schema] = []
+        # Collection descriptors that contain themselves, keyed by identity
+        # (see _collection_desc_type_id); held here so their ids stay unique.
+        self._cyclic: list[SliceOf | ArrayOf | MapOf] = []
+        # The collection descriptors whose element types are being resolved,
+        # by id(), during a walk.
+        self._resolving: set[int] = set()
         # Maps schema.name → (go_name, schema) for interface concrete types
         self._interface_registry: dict[str, tuple[str, Schema]] = {}
         # Maps type_name → encode_fn for GobEncoder/BinaryMarshaler/TextMarshaler types
@@ -257,25 +263,8 @@ class Encoder:
         """Return the type ID for *field_desc*, queueing any new definitions (during a walk)."""
         if isinstance(field_desc, Schema):
             return self._struct_type_id(field_desc)
-        if isinstance(field_desc, SliceOf):
-            elem_id = self._type_id(field_desc.elem_type)
-            return self._collection_type_id(
-                ("slice", elem_id), lambda tid: self._encode_slice_wire_type(elem_id, tid)
-            )
-        if isinstance(field_desc, ArrayOf):
-            elem_id = self._type_id(field_desc.elem_type)
-            length = field_desc.length
-            return self._collection_type_id(
-                ("array", elem_id, length),
-                lambda tid: self._encode_array_wire_type(elem_id, length, tid),
-            )
-        if isinstance(field_desc, MapOf):
-            key_id = self._type_id(field_desc.key_type)
-            val_id = self._type_id(field_desc.val_type)
-            return self._collection_type_id(
-                ("map", key_id, val_id),
-                lambda tid: self._encode_map_wire_type(key_id, val_id, tid),
-            )
+        if isinstance(field_desc, (SliceOf, ArrayOf, MapOf)):
+            return self._collection_desc_type_id(field_desc)
         if isinstance(field_desc, Marshaler):
             name, kind = field_desc.type_name, field_desc.kind
             return self._collection_type_id(
@@ -317,6 +306,51 @@ class Encoder:
             schema.name, fields, type_id
         )
         return type_id
+
+    def _collection_desc_type_id(self, desc: SliceOf | ArrayOf | MapOf) -> int:
+        """Return the type ID of collection *desc*, queueing its definition first if new.
+
+        A collection is identified by its structure, as Go identifies an
+        unnamed type: ``SliceOf(GOB_INT)`` is one type however many
+        descriptors say so, and its element's ID comes first.  A collection
+        that contains itself (Go's ``type S []S``, ``SliceOf(lambda: S)``)
+        has no structure to name before its own ID, so when the walk comes
+        back to the same descriptor while still resolving its element, the
+        descriptor gets its ID there, as in Go, and is identified by
+        reference from then on.
+        """
+        ident = ("cyclic", id(desc))
+        type_id = self._collection_registry.get(ident)
+        if type_id is not None:
+            return type_id
+        if id(desc) in self._resolving:
+            self._cyclic.append(desc)
+            return self._new_id(self._collection_registry, ident)
+        self._resolving.add(id(desc))
+        try:
+            key: tuple[object, ...]
+            wire: Callable[[int], bytes]
+            if isinstance(desc, SliceOf):
+                elem_id = self._type_id(desc.elem_type)
+                key = ("slice", elem_id)
+                wire = lambda tid: self._encode_slice_wire_type(elem_id, tid)
+            elif isinstance(desc, ArrayOf):
+                elem_id, length = self._type_id(desc.elem_type), desc.length
+                key = ("array", elem_id, length)
+                wire = lambda tid: self._encode_array_wire_type(elem_id, length, tid)
+            else:
+                key_id = self._type_id(desc.key_type)
+                val_id = self._type_id(desc.val_type)
+                key = ("map", key_id, val_id)
+                wire = lambda tid: self._encode_map_wire_type(key_id, val_id, tid)
+        finally:
+            self._resolving.discard(id(desc))
+        type_id = self._collection_registry.get(ident)
+        if type_id is not None:  # its element led back to it: its ID is reserved
+            assert self._pending is not None
+            self._pending.append(encode_int(-type_id) + wire(type_id))
+            return type_id
+        return self._collection_type_id(key, wire)
 
     def _collection_type_id(self, key: tuple[object, ...], wire: Callable[[int], bytes]) -> int:
         """Return the type ID registered under *key*, queueing a definition built by *wire* if new."""
@@ -549,9 +583,10 @@ class Encoder:
                 raise GobEncodeError(
                     f"slice field requires a list, got {type(value).__name__!r}"
                 )
+            elem_type = field_desc.elem_type
             result = encode_uint(len(value))
             for item in value:
-                result += self._encode_field_value(item, field_desc.elem_type)
+                result += self._encode_field_value(item, elem_type)
             return result
         if isinstance(field_desc, ArrayOf):
             if not isinstance(value, (list, tuple)):
@@ -563,19 +598,21 @@ class Encoder:
                     f"array of length {field_desc.length} needs exactly "
                     f"{field_desc.length} elements, got {len(value)}"
                 )
+            elem_type = field_desc.elem_type
             result = encode_uint(len(value))
             for item in value:
-                result += self._encode_field_value(item, field_desc.elem_type)
+                result += self._encode_field_value(item, elem_type)
             return result
         if isinstance(field_desc, MapOf):
             if not isinstance(value, dict):
                 raise GobEncodeError(
                     f"map field requires a dict, got {type(value).__name__!r}"
                 )
+            key_type, val_type = field_desc.key_type, field_desc.val_type
             result = encode_uint(len(value))
             for k, v in value.items():
-                result += self._encode_field_value(k, field_desc.key_type)
-                result += self._encode_field_value(v, field_desc.val_type)
+                result += self._encode_field_value(k, key_type)
+                result += self._encode_field_value(v, val_type)
             return result
         if isinstance(field_desc, Marshaler):
             return encode_bytes(self._marshal(value, field_desc))

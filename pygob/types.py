@@ -131,6 +131,32 @@ def register_semantic_type(python_type: type, semantic: SemanticType) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _lazy_descriptor(owner: str, desc: FieldType | Callable[[], FieldType]) -> FieldType | Callable[[], FieldType]:
+    """Check what a collection descriptor was given for its element.
+
+    A field type descriptor is taken as it is; any other callable is kept, to
+    be called once, when the element is first needed.  A class is neither: it
+    is callable, but calling it makes no descriptor.
+    """
+    if isinstance(desc, type):
+        raise TypeError(
+            f"{owner} takes a field type descriptor (GOB_INT, a Schema, SliceOf(...), ...) "
+            f"or a callable that returns one, such as lambda: S; got the class {desc.__name__}"
+        )
+    return desc
+
+
+def _resolve(owner: str, thunk: Callable[[], FieldType]) -> FieldType:
+    """Call the callable a collection descriptor was given for its element."""
+    desc = thunk()
+    if callable(desc):
+        raise TypeError(
+            f"the callable given to {owner} must return a field type descriptor, "
+            f"got {desc!r}"
+        )
+    return desc
+
+
 class SliceOf:
     """Field type descriptor for a Go slice type.
 
@@ -140,12 +166,31 @@ class SliceOf:
 
     *elem_type* may be a bootstrap type ID (``GOB_INT`` etc.), a ``Schema``
     for struct-typed elements, or another collection descriptor for nested
-    collections.
+    collections.  It may also be a callable of no arguments that returns one,
+    called once, the first time ``elem_type`` is read.  That is how a slice
+    refers to itself, as Go's ``type S []S`` does (the annotation is for type
+    checkers)::
+
+        S: SliceOf = SliceOf(lambda: S)
     """
 
-    def __init__(self, elem_type: FieldType) -> None:
-        self.elem_type = elem_type
+    def __init__(self, elem_type: FieldType | Callable[[], FieldType]) -> None:
+        self._elem_type = _lazy_descriptor("SliceOf", elem_type)
 
+    @property
+    def elem_type(self) -> FieldType:
+        """The element type's descriptor; a callable given for it is called now, once."""
+        elem = self._elem_type
+        if callable(elem):
+            elem = self._elem_type = _resolve("SliceOf", elem)
+        return elem
+
+    @elem_type.setter
+    def elem_type(self, elem_type: FieldType | Callable[[], FieldType]) -> None:
+        self._elem_type = _lazy_descriptor("SliceOf", elem_type)
+
+    # A self-referential slice (``type S []S``) prints as ``SliceOf(...)``.
+    @reprlib.recursive_repr()
     def __repr__(self) -> str:
         return f"SliceOf({self.elem_type!r})"
 
@@ -155,7 +200,7 @@ class SliceOf:
         return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
-        return hash(("SliceOf", _hashable(self.elem_type)))
+        return hash(_hashable(self))
 
 
 class MapOf:
@@ -165,14 +210,34 @@ class MapOf:
 
         Schema("Foo", Counts=MapOf(GOB_STRING, GOB_INT))
 
-    *key_type* must be a bootstrap type ID.  *val_type* may be a bootstrap
-    type ID, a ``Schema``, or another collection descriptor.
+    *key_type* is the key type's descriptor.  *val_type* may be a bootstrap
+    type ID, a ``Schema``, or another collection descriptor, or a callable of
+    no arguments that returns one, called once, the first time ``val_type``
+    is read.  That is how a map refers to itself, as Go's
+    ``type M map[string]M`` does::
+
+        M: MapOf = MapOf(GOB_STRING, lambda: M)
+
+    The key takes no callable: a Go map key cannot be a slice or a map.
     """
 
-    def __init__(self, key_type: FieldType, val_type: FieldType) -> None:
+    def __init__(self, key_type: FieldType, val_type: FieldType | Callable[[], FieldType]) -> None:
         self.key_type = key_type
-        self.val_type = val_type
+        self._val_type = _lazy_descriptor("MapOf", val_type)
 
+    @property
+    def val_type(self) -> FieldType:
+        """The value type's descriptor; a callable given for it is called now, once."""
+        val = self._val_type
+        if callable(val):
+            val = self._val_type = _resolve("MapOf", val)
+        return val
+
+    @val_type.setter
+    def val_type(self, val_type: FieldType | Callable[[], FieldType]) -> None:
+        self._val_type = _lazy_descriptor("MapOf", val_type)
+
+    @reprlib.recursive_repr()
     def __repr__(self) -> str:
         return f"MapOf({self.key_type!r}, {self.val_type!r})"
 
@@ -182,7 +247,7 @@ class MapOf:
         return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
-        return hash(("MapOf", _hashable(self.key_type), _hashable(self.val_type)))
+        return hash(_hashable(self))
 
 
 class ArrayOf:
@@ -193,13 +258,29 @@ class ArrayOf:
         Schema("Foo", Coords=ArrayOf(GOB_FLOAT, 3))
 
     *elem_type* may be a bootstrap type ID, a ``Schema``, or another
-    collection descriptor.  *length* is the fixed number of elements.
+    collection descriptor, or a callable of no arguments that returns one,
+    called once, the first time ``elem_type`` is read; Go's
+    ``type A [2][]A`` is ``A: ArrayOf = ArrayOf(lambda: SliceOf(A), 2)``.
+    *length* is the fixed number of elements.
     """
 
-    def __init__(self, elem_type: FieldType, length: int) -> None:
-        self.elem_type = elem_type
+    def __init__(self, elem_type: FieldType | Callable[[], FieldType], length: int) -> None:
+        self._elem_type = _lazy_descriptor("ArrayOf", elem_type)
         self.length = length
 
+    @property
+    def elem_type(self) -> FieldType:
+        """The element type's descriptor; a callable given for it is called now, once."""
+        elem = self._elem_type
+        if callable(elem):
+            elem = self._elem_type = _resolve("ArrayOf", elem)
+        return elem
+
+    @elem_type.setter
+    def elem_type(self, elem_type: FieldType | Callable[[], FieldType]) -> None:
+        self._elem_type = _lazy_descriptor("ArrayOf", elem_type)
+
+    @reprlib.recursive_repr()
     def __repr__(self) -> str:
         return f"ArrayOf({self.elem_type!r}, {self.length})"
 
@@ -209,29 +290,35 @@ class ArrayOf:
         return _desc_eq(self, other, set())
 
     def __hash__(self) -> int:
-        return hash(("ArrayOf", _hashable(self.elem_type), self.length))
+        return hash(_hashable(self))
 
 
-def _desc_eq(a: Any, b: Any, assumed: set[tuple[int, int]]) -> bool:
+def _desc_eq(a: object, b: object, assumed: set[tuple[int, int]]) -> bool:
     """Compare two field type descriptors structurally, cycles included.
 
-    A recursive type (``type Node struct { Next *Node }``) has a schema that
-    contains itself.  A pair of schemas already being compared further up is
-    taken to be equal, so the comparison ends; the result is still exact,
-    because every other part of the two graphs must match for it to hold.
-    Field order does not count, as for a ``dict``.
+    A recursive type has a descriptor that contains itself: a schema
+    (``type Node struct { Next *Node }``) or a collection (``type S []S``).
+    A pair of descriptors already being compared further up is taken to be
+    equal, so the comparison ends; the result is still exact, because every
+    other part of the two graphs must match for it to hold.  So two
+    descriptors are equal when they describe the same type, however they
+    were built: ``S = SliceOf(lambda: S)`` equals ``T = SliceOf(lambda:
+    SliceOf(T))``.  Field order does not count, as for a ``dict``.
     """
     if a is b:
         return True
-    if isinstance(a, Schema):
-        if not isinstance(b, Schema):
+    if not isinstance(a, (Schema, SliceOf, ArrayOf, MapOf)):
+        if isinstance(b, (Schema, SliceOf, ArrayOf, MapOf)):
             return False
-        pair = (id(a), id(b))
-        if pair in assumed:
-            return True
-        assumed.add(pair)
+        return bool(a == b)
+    pair = (id(a), id(b))
+    if pair in assumed:
+        return True
+    assumed.add(pair)
+    if isinstance(a, Schema):
         return (
-            a.name == b.name
+            isinstance(b, Schema)
+            and a.name == b.name
             and a.fields.keys() == b.fields.keys()
             and all(_desc_eq(v, b.fields[k], assumed) for k, v in a.fields.items())
         )
@@ -243,29 +330,38 @@ def _desc_eq(a: Any, b: Any, assumed: set[tuple[int, int]]) -> bool:
             and a.length == b.length
             and _desc_eq(a.elem_type, b.elem_type, assumed)
         )
-    if isinstance(a, MapOf):
-        return (
-            isinstance(b, MapOf)
-            and _desc_eq(a.key_type, b.key_type, assumed)
-            and _desc_eq(a.val_type, b.val_type, assumed)
-        )
-    if isinstance(b, (Schema, SliceOf, ArrayOf, MapOf)):
-        return False
-    return bool(a == b)
+    return (
+        isinstance(b, MapOf)
+        and _desc_eq(a.key_type, b.key_type, assumed)
+        and _desc_eq(a.val_type, b.val_type, assumed)
+    )
 
 
-def _hashable(desc: Any) -> Any:
-    """Return a hashable representation of a field type descriptor."""
+#: How many levels of collections a descriptor's hash looks into.
+_HASH_DEPTH = 4
+
+
+def _hashable(desc: object, depth: int = _HASH_DEPTH) -> object:
+    """Return a hashable representation of a field type descriptor.
+
+    A collection is unrolled *depth* levels deep, which ends even for one
+    that contains itself and agrees with :func:`_desc_eq`: descriptors that
+    describe the same type unroll the same to any depth.  A schema stands
+    for itself by its name alone.
+    """
     if isinstance(desc, (int, str)):
         return desc
     if isinstance(desc, Schema):
         return ("Schema", desc.name)
-    if isinstance(desc, SliceOf):
-        return ("SliceOf", _hashable(desc.elem_type))
-    if isinstance(desc, MapOf):
-        return ("MapOf", _hashable(desc.key_type), _hashable(desc.val_type))
-    if isinstance(desc, ArrayOf):
-        return ("ArrayOf", _hashable(desc.elem_type), desc.length)
+    if isinstance(desc, (SliceOf, MapOf, ArrayOf)):
+        if depth == 0:
+            return "..."
+        depth -= 1
+        if isinstance(desc, SliceOf):
+            return ("SliceOf", _hashable(desc.elem_type, depth))
+        if isinstance(desc, MapOf):
+            return ("MapOf", _hashable(desc.key_type, depth), _hashable(desc.val_type, depth))
+        return ("ArrayOf", _hashable(desc.elem_type, depth), desc.length)
     if isinstance(desc, Marshaler):
         return desc
     return repr(desc)

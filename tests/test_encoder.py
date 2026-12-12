@@ -1806,10 +1806,9 @@ def test_reencode_decoded_recursive_types():
         assert Decoder(io.BytesIO(buf.getvalue())).decode() == value
 
 
-def test_reencode_self_containing_collection_raises():
-    """Go: type S []S; type Rec struct { Nest S }. The decoded schema names the
-    recursion by the stream's own type ID, which means nothing to another
-    stream, so re-encoding fails cleanly instead of writing a bad type ID."""
+def test_reencode_self_containing_collection():
+    """Go: type S []S; type Rec struct { Nest S }. The decoded schema describes
+    S by a SliceOf that contains itself, so Rec re-encodes in a new stream."""
     from tests.conftest import load_testdata
 
     data, _ = load_testdata("recursive_types")
@@ -1817,8 +1816,9 @@ def test_reencode_self_containing_collection_raises():
     dec.decode(), dec.decode()
     rec = dec.decode()
     assert rec.gob_type == "Rec"
+    nest = rec.gob_schema.fields["Nest"]
+    assert isinstance(nest, SliceOf) and nest.elem_type is nest
 
     enc, buf = _make_encoder()
-    with pytest.raises(GobEncodeError, match="unsupported field type"):
-        enc.encode(rec)
-    assert buf.getvalue() == b""
+    enc.encode(rec)
+    assert Decoder(io.BytesIO(buf.getvalue())).decode() == rec

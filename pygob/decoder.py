@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, cast
 
 if TYPE_CHECKING:
     from pygob.codecs import Codec
@@ -205,8 +205,12 @@ class Decoder:
         if codecs:
             for type_name, codec in codecs.items():
                 self.register_codec(type_name, codec.decode, codec.marshaler_type)
-        # Schemas for decoded structs, built once per struct type ID.
-        self._schemas: dict[int, Schema] = {}
+        # Field type descriptors, built once per type ID (see _describe): the
+        # schemas decoded structs carry, and their fields' descriptors.
+        self._descriptors: dict[int, FieldType] = {}
+        # While _describe builds descriptors: the type IDs it has cached, to
+        # forget if the build fails part way.
+        self._building: list[int] | None = None
         # Zero-value templates for decoded structs, built once per struct type
         # ID: the immutable zeros, and the fields that need a fresh [] or {}.
         self._templates: dict[int, tuple[dict[str, Any], list[tuple[str, type]]]] = {}
@@ -731,60 +735,101 @@ class Decoder:
     # -----------------------------------------------------------------------
 
     def _struct_schema(self, type_id: int, struct_t: StructWireType) -> Schema:
-        """Return the Schema for struct type *type_id*, building it on first use.
-
-        The schema is cached before its fields are filled in, so a recursive
-        type (``type Node struct { Next *Node }``) gets a schema that refers
-        to itself rather than recursing forever.
-        """
-        schema = self._schemas.get(type_id)
+        """Return the Schema for struct type *type_id*, building it on first use."""
+        schema = self._descriptors.get(type_id)
         if schema is None:
-            schema = Schema(struct_t.common.name)
-            self._schemas[type_id] = schema
-            for f in struct_t.fields:
-                schema.fields[f.name] = self._schema_for_type_id(f.id, set())
-        return schema
+            schema = self._describe(type_id)
+        return cast(Schema, schema)
 
-    def _schema_for_type_id(self, type_id: int, pending: set[int]) -> FieldType:
-        """Return a field type descriptor for *type_id*.
+    def _describe(self, type_id: int) -> FieldType:
+        """Return the field type descriptor of *type_id*, building it on first use.
 
-        Returns bootstrap type IDs for primitives, a ``Schema`` for struct
-        types, and collection descriptors (``SliceOf``, ``MapOf``,
-        ``ArrayOf``) for collection types.  This ensures that round-tripped
-        ``GobStruct`` values carry fully self-describing schemas.
+        A predefined type is its own ID (``GOB_INT`` and the rest, and
+        ``GOB_INTERFACE``); a struct is a ``Schema``, a marshaler a
+        ``Marshaler``, and a slice, array or map a ``SliceOf``, ``ArrayOf`` or
+        ``MapOf``.  So a decoded value's schema describes every field fully,
+        and re-encodes in any stream.
 
-        *pending* holds the collection types being described; a collection
-        that contains itself with no struct in between (``type S []S``) is
-        described by its bare type ID where it recurs.
+        Each descriptor is built once and cached, and goes into the cache
+        before the types inside it are described.  So a type that contains
+        itself, through a struct (``type Node struct { Next *Node }``) or not
+        (``type S []S``), gets a descriptor that refers to itself, as one built
+        by hand with ``SliceOf(lambda: S)`` does.
+
+        Raises:
+            GobDecodeError: if the type, or a type inside it, is not one the
+                stream has defined.  Nothing is cached then.
         """
-        if type_id in (BOOL, INT, UINT, FLOAT, BYTES, STRING, COMPLEX):
+        desc = self._descriptors.get(type_id)
+        if desc is not None:
+            return desc
+        if BOOL <= type_id <= INTERFACE:
             return type_id
+        if self._building is not None:
+            return self._build_descriptor(type_id)
+        self._building = []
+        try:
+            return self._build_descriptor(type_id)
+        except BaseException:
+            for built in self._building:
+                del self._descriptors[built]
+            raise
+        finally:
+            self._building = None
+
+    def _build_descriptor(self, type_id: int) -> FieldType:
+        """Build, cache and return the descriptor of user type *type_id* (see :meth:`_describe`)."""
         wt = self._type_registry.get(type_id)
         if wt is None:
-            return type_id
+            raise GobDecodeError(
+                f"type id {type_id} cannot be described: "
+                + ("it is one of gob's own types" if type_id in self._type_registry
+                   else "the stream has not defined it")
+            )
         if wt.struct_t is not None:
-            return self._struct_schema(type_id, wt.struct_t)
+            schema = Schema(wt.struct_t.common.name)
+            self._cache(type_id, schema)
+            for f in wt.struct_t.fields:
+                schema.fields[f.name] = self._describe(f.id)
+            return schema
         kind = _marshaler_kind(wt)
         if kind:
-            return Marshaler(wt.common.name, kind)
-        if type_id in pending:
-            return type_id
-        pending.add(type_id)
-        try:
-            if wt.slice_t is not None:
-                return SliceOf(self._schema_for_type_id(wt.slice_t.elem, pending))
-            if wt.array_t is not None:
-                return ArrayOf(
-                    self._schema_for_type_id(wt.array_t.elem, pending), wt.array_t.len
-                )
-            if wt.map_t is not None:
-                return MapOf(
-                    self._schema_for_type_id(wt.map_t.key, pending),
-                    self._schema_for_type_id(wt.map_t.elem, pending),
-                )
-        finally:
-            pending.discard(type_id)
-        return type_id
+            marshaler = Marshaler(wt.common.name, kind)
+            self._cache(type_id, marshaler)
+            return marshaler
+        # A collection's element is given as a callable, and resolved once
+        # the collection is cached, so an element that leads back to the
+        # collection finds it there.
+        if wt.slice_t is not None:
+            slice_elem = wt.slice_t.elem
+            slice_of = SliceOf(lambda: self._describe(slice_elem))
+            self._cache(type_id, slice_of)
+            slice_of.elem_type  # noqa: B018 -- resolve it now
+            return slice_of
+        if wt.array_t is not None:
+            array_elem = wt.array_t.elem
+            array_of = ArrayOf(lambda: self._describe(array_elem), wt.array_t.len)
+            self._cache(type_id, array_of)
+            array_of.elem_type  # noqa: B018 -- resolve it now
+            return array_of
+        assert wt.map_t is not None  # decode_wire_type guarantees one variant
+        map_val = wt.map_t.elem
+        key = self._describe(wt.map_t.key)
+        # The key can lead back to this map (Go's type M map[[1]*M]int); if
+        # it did, the map is described already.
+        described = self._descriptors.get(type_id)
+        if described is not None:
+            return described
+        map_of = MapOf(key, lambda: self._describe(map_val))
+        self._cache(type_id, map_of)
+        map_of.val_type  # noqa: B018 -- resolve it now
+        return map_of
+
+    def _cache(self, type_id: int, desc: FieldType) -> None:
+        """Cache *desc* as the descriptor of *type_id*, during a build."""
+        assert self._building is not None
+        self._descriptors[type_id] = desc
+        self._building.append(type_id)
 
 
 def _marshaler_kind(wt: WireType) -> str:

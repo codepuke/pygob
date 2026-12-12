@@ -151,6 +151,8 @@ PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
 encoder.encode({"X": 22, "Y": 33}, schema=PointSchema)
 ```
 
+A collection descriptor takes its element (`MapOf`: its values) as a zero-argument callable to contain itself: `S: SliceOf = SliceOf(lambda: S)` is Go's `type S []S`. `elem_type`/`val_type` are properties that call it once. The decoder builds such descriptors for cyclic wire types (one cached descriptor per type ID); the encoder gives a collection its ID when the walk comes back to the same descriptor object while resolving its element, and identifies that descriptor by reference.
+
 ### @gobstruct decorator
 
 ```python

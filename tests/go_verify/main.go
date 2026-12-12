@@ -152,6 +152,23 @@ type Tree struct {
 	Kids []Tree
 }
 
+// S, M and A contain themselves with no struct in between (as in
+// generate_testdata.go).
+type S []S
+
+// M is a map of itself.
+type M map[string]M
+
+// A is an array of slices of itself.
+type A [2][]A
+
+// Cycles holds an S, an M and an A.
+type Cycles struct {
+	S S
+	M M
+	A A
+}
+
 // Ping and Pong refer to each other.
 type Ping struct {
 	N    int
@@ -293,6 +310,26 @@ func decodeStreamWith[T any](data []byte, render func(reflect.Value) interface{}
 			return
 		}
 		values = append(values, render(reflect.ValueOf(&v).Elem()))
+	}
+	writeOK(values)
+}
+
+// decodeSeq decodes one value into each of ptrs in turn, then expects a
+// clean io.EOF, and writes the values rendered by tree.
+func decodeSeq(data []byte, ptrs ...interface{}) {
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	values := []interface{}{}
+	for i, p := range ptrs {
+		if err := dec.Decode(p); err != nil {
+			writeErr(fmt.Sprintf("decode value %d: %v", i, err))
+			return
+		}
+		values = append(values, tree(reflect.ValueOf(p)))
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeErr(fmt.Sprintf("want io.EOF after %d values, got %v", len(ptrs), err))
+		return
 	}
 	writeOK(values)
 }
@@ -532,26 +569,15 @@ func run(testName string, data []byte) {
 	case "ping_stream":
 		decodeStream[Ping](data)
 
+	// --- Collections that contain themselves: a Cycles, then an S, an M
+	// and an A at the top level, rendered by tree ---
+	case "recursive_collections_stream":
+		decodeSeq(data, new(Cycles), new(S), new(M), new(A))
+
 	// --- Absent arrays: a PA, a PA and a VA, rendered by tree, so a nil
 	// *[3]int shows as null and a sent array as its elements ---
 	case "array_absent_stream":
-		dec := gob.NewDecoder(bytes.NewReader(data))
-		var a, b PA
-		var c VA
-		values := []interface{}{}
-		for i, p := range []interface{}{&a, &b, &c} {
-			if err := dec.Decode(p); err != nil {
-				writeErr(fmt.Sprintf("decode value %d: %v", i, err))
-				return
-			}
-			values = append(values, tree(reflect.ValueOf(p)))
-		}
-		var extra interface{}
-		if err := dec.Decode(&extra); err != io.EOF {
-			writeErr(fmt.Sprintf("want io.EOF after three values, got %v", err))
-			return
-		}
-		writeOK(values)
+		decodeSeq(data, new(PA), new(PA), new(VA))
 
 	// A map[string]int with its keys quoted by %q, so keys that are not
 	// valid UTF-8 survive JSON (encoding/json would replace their bytes).

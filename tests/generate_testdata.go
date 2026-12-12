@@ -118,6 +118,19 @@ type S []S
 // Rec holds an S, so its schema has to describe one.
 type Rec struct{ Nest S }
 
+// M is a map of itself, with no struct in between.
+type M map[string]M
+
+// A is an array of slices of itself.
+type A [2][]A
+
+// Cycles holds an S, an M and an A, so its schema has to describe each.
+type Cycles struct {
+	S S
+	M M
+	A A
+}
+
 // --- Marshaler fields ---
 
 // Event holds two marshaler fields: time.Time is a GobEncoder and uuid.UUID
@@ -182,8 +195,8 @@ type Wide300 struct {
 	F280, F281, F282, F283, F284, F285, F286, F287, F288, F289, F290, F291, F292, F293, F294, F295, F296, F297, F298, F299 int
 }
 
-// M is a convenience alias for building JSON sidecar maps.
-type M = map[string]interface{}
+// J is a convenience alias for building JSON sidecar objects.
+type J = map[string]interface{}
 
 func main() {
 	// "wide300 n" writes make([]Wide300, n) to stdout; see genWide300.
@@ -216,108 +229,108 @@ func main() {
 
 	gen(dir, "scalar_bool_true",
 		func(e *gob.Encoder) { must(e.Encode(true)) },
-		M{"type": "bool", "value": true})
+		J{"type": "bool", "value": true})
 
 	gen(dir, "scalar_bool_false",
 		func(e *gob.Encoder) { must(e.Encode(false)) },
-		M{"type": "bool", "value": false})
+		J{"type": "bool", "value": false})
 
 	// --- Scalar signed integers ---
 
 	gen(dir, "scalar_int_zero",
 		func(e *gob.Encoder) { must(e.Encode(int(0))) },
-		M{"type": "int", "value": 0})
+		J{"type": "int", "value": 0})
 
 	gen(dir, "scalar_int_positive",
 		func(e *gob.Encoder) { must(e.Encode(int(42))) },
-		M{"type": "int", "value": 42})
+		J{"type": "int", "value": 42})
 
 	gen(dir, "scalar_int_negative",
 		func(e *gob.Encoder) { must(e.Encode(int(-42))) },
-		M{"type": "int", "value": -42})
+		J{"type": "int", "value": -42})
 
 	gen(dir, "scalar_int_large",
 		func(e *gob.Encoder) { must(e.Encode(int(1 << 60))) },
-		M{"type": "int", "value": int64(1 << 60)})
+		J{"type": "int", "value": int64(1 << 60)})
 
 	// --- Scalar unsigned integers ---
 
 	gen(dir, "scalar_uint",
 		func(e *gob.Encoder) { must(e.Encode(uint(42))) },
-		M{"type": "uint", "value": uint64(42)})
+		J{"type": "uint", "value": uint64(42)})
 
 	gen(dir, "scalar_uint_large",
 		func(e *gob.Encoder) { must(e.Encode(uint(1 << 63))) },
-		M{"type": "uint", "value": uint64(1 << 63)})
+		J{"type": "uint", "value": uint64(1 << 63)})
 
 	// --- Scalar floats ---
 
 	gen(dir, "scalar_float",
 		func(e *gob.Encoder) { must(e.Encode(float64(3.14159))) },
-		M{"type": "float", "value": 3.14159})
+		J{"type": "float", "value": 3.14159})
 
 	gen(dir, "scalar_float_zero",
 		func(e *gob.Encoder) { must(e.Encode(float64(0.0))) },
-		M{"type": "float", "value": 0.0})
+		J{"type": "float", "value": 0.0})
 
 	gen(dir, "scalar_float_negative",
 		func(e *gob.Encoder) { must(e.Encode(float64(-273.15))) },
-		M{"type": "float", "value": -273.15})
+		J{"type": "float", "value": -273.15})
 
 	// --- Scalar complex ---
 
 	gen(dir, "scalar_complex",
 		func(e *gob.Encoder) { must(e.Encode(complex128(1 + 2i))) },
-		M{"type": "complex", "value": M{"real": 1.0, "imag": 2.0}})
+		J{"type": "complex", "value": J{"real": 1.0, "imag": 2.0}})
 
 	// --- Scalar strings ---
 
 	gen(dir, "scalar_string",
 		func(e *gob.Encoder) { must(e.Encode("hello, 世界")) },
-		M{"type": "string", "value": "hello, 世界"})
+		J{"type": "string", "value": "hello, 世界"})
 
 	gen(dir, "scalar_string_empty",
 		func(e *gob.Encoder) { must(e.Encode("")) },
-		M{"type": "string", "value": ""})
+		J{"type": "string", "value": ""})
 
 	// --- Scalar bytes ---
 	// json.Marshal encodes []byte as base64; Python tests must base64-decode.
 
 	gen(dir, "scalar_bytes",
 		func(e *gob.Encoder) { must(e.Encode([]byte("hello"))) },
-		M{"type": "bytes", "value": []byte("hello")})
+		J{"type": "bytes", "value": []byte("hello")})
 
 	// --- Structs ---
 
 	gen(dir, "struct_simple",
 		func(e *gob.Encoder) { must(e.Encode(Point{X: 22, Y: 33})) },
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "Point",
-			"value":    M{"X": 22, "Y": 33},
-			"fields":   M{"X": "int", "Y": "int"},
+			"value":    J{"X": 22, "Y": 33},
+			"fields":   J{"X": "int", "Y": "int"},
 		})
 
 	gen(dir, "struct_mixed",
 		func(e *gob.Encoder) {
 			must(e.Encode(MixedStruct{Name: "Alice", Age: 30, Score: 9.5, Active: true}))
 		},
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "MixedStruct",
-			"value":    M{"Name": "Alice", "Age": 30, "Score": 9.5, "Active": true},
-			"fields":   M{"Name": "string", "Age": "int", "Score": "float", "Active": "bool"},
+			"value":    J{"Name": "Alice", "Age": 30, "Score": 9.5, "Active": true},
+			"fields":   J{"Name": "string", "Age": "int", "Score": "float", "Active": "bool"},
 		})
 
 	gen(dir, "struct_nested",
 		func(e *gob.Encoder) {
 			must(e.Encode(NestedStruct{Label: "test", Origin: Point{X: 1, Y: 2}}))
 		},
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "NestedStruct",
-			"value":    M{"Label": "test", "Origin": M{"X": 1, "Y": 2}},
-			"fields":   M{"Label": "string", "Origin": "Point"},
+			"value":    J{"Label": "test", "Origin": J{"X": 1, "Y": 2}},
+			"fields":   J{"Label": "string", "Origin": "Point"},
 		})
 
 	// PartialStruct encoded with Value=0 and Extra=0.0; gob omits zero fields on
@@ -326,39 +339,39 @@ func main() {
 		func(e *gob.Encoder) {
 			must(e.Encode(PartialStruct{Name: "Bob"}))
 		},
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "PartialStruct",
-			"value":    M{"Name": "Bob", "Value": 0, "Extra": 0.0},
-			"fields":   M{"Name": "string", "Value": "int", "Extra": "float"},
+			"value":    J{"Name": "Bob", "Value": 0, "Extra": 0.0},
+			"fields":   J{"Name": "string", "Value": "int", "Extra": "float"},
 		})
 
 	// --- Slices ---
 
 	gen(dir, "slice_int",
 		func(e *gob.Encoder) { must(e.Encode([]int{1, 2, 3})) },
-		M{"type": "slice", "elem_type": "int", "value": []int{1, 2, 3}})
+		J{"type": "slice", "elem_type": "int", "value": []int{1, 2, 3}})
 
 	gen(dir, "slice_string",
 		func(e *gob.Encoder) { must(e.Encode([]string{"a", "b", "c"})) },
-		M{"type": "slice", "elem_type": "string", "value": []string{"a", "b", "c"}})
+		J{"type": "slice", "elem_type": "string", "value": []string{"a", "b", "c"}})
 
 	gen(dir, "slice_empty",
 		func(e *gob.Encoder) { must(e.Encode([]int{})) },
-		M{"type": "slice", "elem_type": "int", "value": []int{}})
+		J{"type": "slice", "elem_type": "int", "value": []int{}})
 
 	// --- Array ---
 
 	gen(dir, "array_int",
 		func(e *gob.Encoder) { must(e.Encode([3]int{10, 20, 30})) },
-		M{"type": "array", "elem_type": "int", "value": []int{10, 20, 30}})
+		J{"type": "array", "elem_type": "int", "value": []int{10, 20, 30}})
 
 	// --- Maps ---
 
 	// A map of two or more entries has as many encodings as orders of its
 	// entries; genMap keeps these fixtures deterministic.
 	genMap(dir, "map_string_int", map[string]int{"one": 1, "two": 2},
-		M{
+		J{
 			"type":      "map",
 			"key_type":  "string",
 			"elem_type": "int",
@@ -368,7 +381,7 @@ func main() {
 	// map[int]string: JSON object keys are always strings, so the Python test
 	// must convert them back to int. The "key_type" field signals this.
 	genMap(dir, "map_int_string", map[int]string{1: "one", 2: "two"},
-		M{
+		J{
 			"type":      "map",
 			"key_type":  "int",
 			"elem_type": "string",
@@ -377,7 +390,7 @@ func main() {
 
 	gen(dir, "map_empty",
 		func(e *gob.Encoder) { must(e.Encode(map[string]int{})) },
-		M{
+		J{
 			"type":      "map",
 			"key_type":  "string",
 			"elem_type": "int",
@@ -390,23 +403,23 @@ func main() {
 		func(e *gob.Encoder) {
 			must(e.Encode([]Point{{X: 1, Y: 2}, {X: 3, Y: 4}}))
 		},
-		M{
+		J{
 			"type":          "slice",
 			"elem_type":     "struct",
 			"elem_gob_type": "Point",
-			"value":         []M{{"X": 1, "Y": 2}, {"X": 3, "Y": 4}},
+			"value":         []J{{"X": 1, "Y": 2}, {"X": 3, "Y": 4}},
 		})
 
 	gen(dir, "nested_map_of_structs",
 		func(e *gob.Encoder) {
 			must(e.Encode(map[string]Point{"a": {X: 1, Y: 2}}))
 		},
-		M{
+		J{
 			"type":          "map",
 			"key_type":      "string",
 			"elem_type":     "struct",
 			"elem_gob_type": "Point",
-			"value":         map[string]M{"a": {"X": 1, "Y": 2}},
+			"value":         map[string]J{"a": {"X": 1, "Y": 2}},
 		})
 
 	// --- Interface value ---
@@ -416,14 +429,14 @@ func main() {
 		func(e *gob.Encoder) {
 			must(e.Encode(Container{Name: "test", Value: Point{X: 1, Y: 2}}))
 		},
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "Container",
-			"value": M{
+			"value": J{
 				"Name":  "test",
-				"Value": M{"gob_type": "Point", "X": 1, "Y": 2},
+				"Value": J{"gob_type": "Point", "X": 1, "Y": 2},
 			},
-			"fields": M{"Name": "string", "Value": "interface"},
+			"fields": J{"Name": "string", "Value": "interface"},
 		})
 
 	// --- BinaryMarshaler: time.Time ---
@@ -433,7 +446,7 @@ func main() {
 	gen(dir, "scalar_time",
 		func(e *gob.Encoder) { must(e.Encode(goTime)) },
 		// Gob uses the unqualified type name; "Time" not "time.Time".
-		M{"type": "gob_encoded", "gob_type": "Time", "time_unix": goTime.Unix()})
+		J{"type": "gob_encoded", "gob_type": "Time", "time_unix": goTime.Unix()})
 
 	// --- BinaryMarshaler: uuid.UUID (github.com/google/uuid) ---
 	// uuid.UUID implements encoding.BinaryMarshaler (16 raw bytes).
@@ -442,15 +455,15 @@ func main() {
 	testUUID := uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 	gen(dir, "scalar_uuid",
 		func(e *gob.Encoder) { must(e.Encode(testUUID)) },
-		M{"type": "gob_encoded", "gob_type": "UUID", "uuid_str": testUUID.String()})
+		J{"type": "gob_encoded", "gob_type": "UUID", "uuid_str": testUUID.String()})
 
 	gen(dir, "struct_with_uuid",
 		func(e *gob.Encoder) { must(e.Encode(HasUUID{ID: testUUID})) },
-		M{
+		J{
 			"type":     "struct",
 			"gob_type": "HasUUID",
-			"value":    M{"ID": M{"type": "gob_encoded", "gob_type": "UUID", "uuid_str": testUUID.String()}},
-			"fields":   M{"ID": "UUID"},
+			"value":    J{"ID": J{"type": "gob_encoded", "gob_type": "UUID", "uuid_str": testUUID.String()}},
+			"fields":   J{"ID": "UUID"},
 		})
 
 	// --- Multi-message stream ---
@@ -463,17 +476,17 @@ func main() {
 			must(e.Encode(Point{X: 3, Y: 4}))
 		},
 		[]interface{}{
-			M{
+			J{
 				"type":     "struct",
 				"gob_type": "Point",
-				"value":    M{"X": 1, "Y": 2},
-				"fields":   M{"X": "int", "Y": "int"},
+				"value":    J{"X": 1, "Y": 2},
+				"fields":   J{"X": "int", "Y": "int"},
 			},
-			M{
+			J{
 				"type":     "struct",
 				"gob_type": "Point",
-				"value":    M{"X": 3, "Y": 4},
-				"fields":   M{"X": "int", "Y": "int"},
+				"value":    J{"X": 3, "Y": 4},
+				"fields":   J{"X": "int", "Y": "int"},
 			},
 		})
 
@@ -543,7 +556,7 @@ func main() {
 	// A Go string may hold any bytes. Decoding these keys with replacement
 	// characters would collapse them into one.
 	invalid := map[string]int{"\xff": 1, "\xfe": 2}
-	genMap(dir, "map_invalid_utf8_keys", invalid, M{
+	genMap(dir, "map_invalid_utf8_keys", invalid, J{
 		"type": "custom", "checked_by": "tests/test_strings.py", "value": quotedKeys(invalid),
 	})
 
@@ -571,7 +584,7 @@ func main() {
 	// --- A nil interface as a map key ---
 	// pygob decodes the nil key as None; the sidecar shows each key's type.
 	nilKey := map[interface{}]int{nil: 1, "a": 2}
-	genMap(dir, "map_nil_interface_key", nilKey, M{
+	genMap(dir, "map_nil_interface_key", nilKey, J{
 		"type": "custom", "checked_by": "tests/test_interfaces.py", "value": typedKeys(nilKey),
 	})
 
@@ -586,7 +599,7 @@ func main() {
 	stamp := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	gen(dir, "marshaler_unnamed",
 		func(e *gob.Encoder) { must(e.Encode(PtrEvent{At: &stamp})) },
-		M{"type": "custom", "checked_by": "tests/test_marshalers.py", "unix": stamp.Unix()})
+		J{"type": "custom", "checked_by": "tests/test_marshalers.py", "unix": stamp.Unix()})
 
 	// --- The zero-value budget threshold, shared with gobts and gobdotnet ---
 	genWide300(dir, "zero_value_budget_fits", 5156)
@@ -594,6 +607,14 @@ func main() {
 
 	// --- Absent arrays: A nil, A pointing to a zero array, A a zero array ---
 	genStream(dir, "array_absent", PA{B: 7}, PA{A: &[3]int{}, B: 7}, VA{B: 7})
+
+	// --- Collections that contain themselves: in a struct, then at the top level ---
+	genStream(dir, "recursive_collections",
+		Cycles{S: S{S{}, S{S{}}}, M: M{"a": M{"b": nil}}, A: A{{A{}}, nil}},
+		S{S{}, S{S{}}},
+		M{"a": M{"b": nil}},
+		A{{A{}}, nil},
+	)
 
 	fmt.Println("Done generating test data.")
 }
@@ -622,7 +643,7 @@ func genWide300(dir, name string, n int) {
 	must(err)
 	data, err := exec.Command(self, "wide300", strconv.Itoa(n)).Output()
 	must(err)
-	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_error_handling.py", "count": n})
+	write(dir, name, data, J{"type": "custom", "checked_by": "tests/test_error_handling.py", "count": n})
 }
 
 // quotedKeys returns m with each key quoted by %q, so JSON can carry keys
@@ -654,7 +675,7 @@ func genMapKeys(dir, name string, m interface{}) {
 	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(p.Interface()); err != nil {
 		log.Fatalf("%s: %v", name, err)
 	}
-	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_map_keys.py", "value": tree(p.Elem())})
+	write(dir, name, data, J{"type": "custom", "checked_by": "tests/test_map_keys.py", "value": tree(p.Elem())})
 }
 
 // genEvents writes a stream of Event values. Its sidecar holds what
@@ -671,14 +692,14 @@ func genEvents(dir, name string, events ...Event) {
 		}
 		views[i] = eventView(e)
 	}
-	write(dir, name, data, M{"type": "custom", "checked_by": "tests/test_marshalers.py", "values": views})
+	write(dir, name, data, J{"type": "custom", "checked_by": "tests/test_marshalers.py", "values": views})
 }
 
 // eventView renders an Event as JSON-ready data: the instant, its zone
 // offset in seconds, whether its location is UTC, and the UUID.
-func eventView(e Event) M {
+func eventView(e Event) J {
 	_, offset := e.At.Zone()
-	return M{
+	return J{
 		"unix":   e.At.Unix(),
 		"nsec":   e.At.Nanosecond(),
 		"offset": offset,
@@ -798,7 +819,7 @@ func genStream(dir, name string, vals ...interface{}) {
 				must(e.Encode(v))
 			}
 		},
-		M{"type": "stream", "values": decoded})
+		J{"type": "stream", "values": decoded})
 }
 
 // tree renders a decoded value as JSON-ready data: a struct becomes an object
@@ -812,7 +833,7 @@ func tree(v reflect.Value) interface{} {
 		}
 		return tree(v.Elem())
 	case reflect.Struct:
-		m := M{"$type": v.Type().Name()}
+		m := J{"$type": v.Type().Name()}
 		for i := 0; i < v.NumField(); i++ {
 			m[v.Type().Field(i).Name] = tree(v.Field(i))
 		}
@@ -824,7 +845,7 @@ func tree(v reflect.Value) interface{} {
 		}
 		return out
 	case reflect.Map:
-		m := M{}
+		m := J{}
 		iter := v.MapRange()
 		for iter.Next() {
 			m[fmt.Sprint(iter.Key().Interface())] = tree(iter.Value())
