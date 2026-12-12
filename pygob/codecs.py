@@ -153,8 +153,8 @@ class TimeCodec:
 
         Raises:
             ValueError: for an offset Go cannot write: one with a fraction of a
-                second, or one from -1 to -119 seconds, whose minutes would be
-                -1, Go's marker for UTC.
+                second, or one from -60 to -119 seconds, whose minutes (which Go
+                truncates toward zero) would be -1, Go's marker for UTC.
         """
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
@@ -186,7 +186,7 @@ class UUIDCodec:
     """Codec for Go UUIDs (BinaryMarshaler, gob type name "UUID").
 
     Compatible with github.com/google/uuid, github.com/satori/go.uuid,
-    and github.com/gofrs/uuid — all encode UUIDs as 16 raw bytes via
+    and github.com/gofrs/uuid all encode UUIDs as 16 raw bytes via
     BinaryMarshaler.
 
     The gob type name is the unqualified Go type name, which is ``"UUID"``
@@ -224,7 +224,7 @@ DEFAULT_CODECS: dict[str, Codec] = {
 
 
 # ---------------------------------------------------------------------------
-# time.Duration helpers  (Duration is int64 nanoseconds — no codec possible)
+# time.Duration helpers  (Duration is int64 nanoseconds: no marshaler, so no codec)
 # ---------------------------------------------------------------------------
 
 def duration_to_timedelta(ns: int) -> timedelta:

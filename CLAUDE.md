@@ -4,8 +4,8 @@ A pure-Python encoder and decoder for Go's `gob` binary serialization format.
 
 ## Project philosophy
 
-- **Decode to plain Python types wherever possible.** Scalars (int, float, bool, str, bytes, complex) decode to native Python types, never wrapper classes. The only rich decoded type is `GobStruct`, which acts as a dict with attribute access and carries its Go type name and schema.
-- **Encode with schemas, not wrappers.** The only wrapper type is `UInt` (for the signed/unsigned int ambiguity). Structs are encoded by pairing a plain dict with a `Schema` object, or by passing a `GobStruct` (which already carries its schema), or via a `@gobstruct` decorated dataclass.
+- **Decode to plain Python types wherever possible.** Scalars (int, float, bool, str, bytes, complex) decode to native Python types, never wrapper classes. Structs decode to `GobStruct`, which acts as a dict with attribute access and carries its Go type name, schema and, from an interface, `go_name`; a struct map key decodes to `FrozenGobStruct`; a marshaler value no codec claims decodes to `GobEncoded`.
+- **Encode with schemas, not wrappers.** The wrappers are few and each settles something Python cannot say: `UInt` (the signed/unsigned int ambiguity), `GobInterface` (the Go name of a non-struct value in an interface), `GobEncoded` (marshaler bytes kept verbatim). Structs are encoded by pairing a plain dict with a `Schema` object, or by passing a `GobStruct` (which already carries its schema), or via a `@gobstruct` decorated dataclass.
 - **Round-tripping works.** `decode → encode` preserves wire-level fidelity for structs because `GobStruct` carries its schema internally.
 
 ## Architecture
@@ -13,10 +13,11 @@ A pure-Python encoder and decoder for Go's `gob` binary serialization format.
 ```
 pygob/
 ├── __init__.py          # Public API re-exports
-├── types.py             # GobStruct, UInt, Schema, @gobstruct decorator, type registry
+├── types.py             # GobStruct, FrozenGobStruct, UInt, Schema, @gobstruct, SemanticType, GobEncoded, GobInterface
 ├── codec.py             # Low-level: encode/decode unsigned ints, signed ints, floats, etc.
+├── codecs.py            # Built-in codecs (time.Time, uuid.UUID), Unrepresentable
 ├── wire.py              # Wire type definitions, bootstrap type IDs (1-23), wireType struct decoding
-├── decoder.py           # Decoder class: stream-oriented, reads type defs + values
+├── decoder.py           # Decoder class: stream-oriented, reads type defs + values; the limits
 ├── encoder.py           # Encoder class: stream-oriented, emits type defs + values
 
 tests/
@@ -29,7 +30,11 @@ tests/
 ├── test_decoder.py       # Full message decoding against Go-generated .gob files
 ├── test_encoder.py       # Encoding + Python round-trip tests
 ├── test_go_verify.py     # Cross-validation: Python encodes → Go decodes and verifies
-└── test_types.py         # GobStruct, Schema, @gobstruct, UInt
+├── test_types.py         # GobStruct, Schema, @gobstruct, UInt
+├── test_error_handling.py # Malformed input and the limits (depth, zero-value budget)
+├── test_examples.py      # The codepuke.com snippets (never rename snippet markers or topic ids)
+├── test_docs.py          # Every ```python block in README.md and docs/ runs on its own
+└── test_*.py             # Interfaces, map keys, marshalers, strings, integration
 
 tests/go.mod              # Go module github.com/codepuke/pygob/tests: generate_testdata.go and go_verify/
 ```

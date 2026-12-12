@@ -229,6 +229,15 @@ def test_time_encode_rejects_offsets_go_cannot_write(offset: timedelta):
     assert isinstance(excinfo.value.__cause__, ValueError)
 
 
+@pytest.mark.parametrize("seconds", [-1, -59, -120, -121])
+def test_time_encode_accepts_offsets_beside_the_utc_marker(seconds: int):
+    """Go truncates the offset's minutes toward zero, so only -60 to -119
+    seconds make -1, its marker for UTC; the offsets either side encode."""
+    dt = datetime(2009, 11, 10, tzinfo=_tz(seconds))
+    assert TimeCodec.decode(TimeCodec.encode(dt)) == dt
+    assert TimeCodec.decode(TimeCodec.encode(dt)).utcoffset() == timedelta(seconds=seconds)
+
+
 def test_time_encode_seconds_offsets():
     """An offset that is not whole minutes is version 2, signed like Go's."""
     plus = TimeCodec.encode(datetime(1900, 1, 1, tzinfo=_tz(1172)))
