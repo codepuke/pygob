@@ -1,5 +1,71 @@
 # Changelog
 
+## v0.2.0
+
+Interface values can keep their Go names, collections that contain
+themselves encode, an absent array field round-trips, and pygob is typed.
+Install it from GitHub: `pip install git+https://github.com/codepuke/pygob@v0.2.0`,
+`uv add git+https://github.com/codepuke/pygob --tag v0.2.0`, or the wheel
+attached to the GitHub release.
+
+### New
+
+- `wrap_interfaces=True`, on `Decoder` and `decode()`, decodes every interface
+  value that is not nil to a `GobInterface`: the name its Go type was
+  registered under, as the stream sent it, the descriptor of its concrete
+  type, and the value decoded as usual. That holds in fields, elements, map
+  keys and values, at any depth, and for a top-level interface value. So any
+  value re-encodes into an interface as it came, under the same name: an
+  `int`, a `main.Celsius` (a named `float64`), a `time.Time`, a slice or a map,
+  as well as a struct, whose `go_name` is kept too. A top-level `any` holding a
+  struct, which re-encoded as a plain struct that Go refuses to decode into an
+  `any`, now round-trips. Wrapped interface map keys that differ in Go stay
+  distinct (`int(1)`, `int64(1)`, `true` and `1.0` are four keys). A nil
+  interface is still `None`. The option is off by default.
+- A collection can contain itself with no struct in between, as Go's
+  `type S []S`, `type M map[string]M` and `type A [2][]A` do: `SliceOf` and
+  `ArrayOf` take their element, and `MapOf` its values, as a callable of no
+  arguments, called once when first needed: `S: SliceOf = SliceOf(lambda: S)`.
+  The decoder builds such descriptors for a stream's cyclic types, so a decoded
+  struct holding one re-encodes; the encoder gives the collection its type ID
+  when its element leads back to it, as Go does. Two descriptors that describe
+  the same type compare and hash equal however they were built, and print the
+  recursion as `...`.
+- pygob is typed: the wheel ships `py.typed`, the annotations pass
+  `mypy --strict`, and `pygob.FieldType` is the type of any field type
+  descriptor (a `GOB_*` constant, `Schema`, `SliceOf`, `MapOf`, `ArrayOf`,
+  `Marshaler` or `SemanticType`). `Typing :: Typed` is back among the
+  classifiers. The test suite runs mypy, and CI runs the suite on every push
+  and pull request.
+
+### Breaking changes
+
+- An absent array field decodes to `None`, as an absent struct field does; it
+  was `[]` (`()` in a frozen map key). Go leaves an array field out only when
+  it is a nil pointer (`*[3]int`), so `None` re-encodes as that nil pointer,
+  where `[]` failed to encode at all.
+- Every array must have exactly its type's length wherever it appears: a
+  field, an element, a map key or value, the top level, an interface value.
+  `GobEncodeError` names both counts, and a top-level array of the wrong
+  length is refused before any type definition is written.
+- `SliceOf.elem_type`, `ArrayOf.elem_type` and `MapOf.val_type` are properties
+  that resolve a callable on first read. They can still be assigned. A class
+  given as an element raises `TypeError`, since calling one makes no
+  descriptor.
+- Decoded schemas never refer to a type by the source stream's type ID: a
+  collection that contains itself is described by a `SliceOf`, `ArrayOf` or
+  `MapOf` that refers to itself. A value whose type refers to a type the
+  stream never defined is a `GobDecodeError`, as in Go; it used to decode, with
+  the undefined type's ID in its schema.
+
+### Notable behaviour
+
+- The decoder builds one descriptor per type ID and caches it, so a struct's
+  schema, the descriptors inside it and a wrapped interface value's type are
+  shared objects.
+- The fixtures and Go checks gained the shapes above: Go writes each, pygob
+  decodes and re-encodes it, and Go reads back an equal value.
+
 ## v0.1.0
 
 First release. pygob is a pure-Python encoder and decoder for Go's

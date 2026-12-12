@@ -1,6 +1,6 @@
 [project]
 name = "pygob"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pure-Python encoder and decoder for Go's gob binary serialization format"
 readme = "README.md"
 license = {text = "MIT"}
