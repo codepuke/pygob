@@ -20,6 +20,7 @@ from pygob.types import (
     GOB_STRING,
     GOB_UINT,
     ArrayOf,
+    FieldType,
     FrozenGobStruct,
     GobEncoded,
     GobInterface,
@@ -55,6 +56,7 @@ __all__ = [
     "MapOf",
     "ArrayOf",
     "Marshaler",
+    "FieldType",
     # Type constants
     "GOB_BOOL",
     "GOB_BYTES",
@@ -83,11 +85,11 @@ __all__ = [
 def encode(
     value: Any,
     *,
-    schema: "Schema | None" = None,
-    elem_type: Any = None,
-    key_type: Any = None,
-    array_length: "int | None" = None,
-    codecs: "dict | None" = None,
+    schema: Schema | None = None,
+    elem_type: FieldType | None = None,
+    key_type: FieldType | None = None,
+    array_length: int | None = None,
+    codecs: dict[str, Codec] | None = None,
 ) -> bytes:
     """Encode *value* to gob bytes.
 
@@ -123,7 +125,7 @@ def encode(
 def decode(
     data: bytes,
     *,
-    codecs: "dict | None" = None,
+    codecs: dict[str, Codec] | None = None,
     string_errors: str = "strict",
     max_depth: int = DEFAULT_MAX_DEPTH,
     zero_value_budget: float = DEFAULT_ZERO_VALUE_BUDGET,

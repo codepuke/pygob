@@ -42,6 +42,8 @@ Each [GitHub release](https://github.com/codepuke/pygob/releases) also has a whe
 pip install https://github.com/codepuke/pygob/releases/download/v0.1.0/pygob-0.1.0-py3-none-any.whl
 ```
 
+pygob is typed: the package ships a `py.typed` marker, and its annotations pass `mypy --strict`.
+
 ## Quick start
 
 ### Decoding gob bytes from Go
@@ -205,6 +207,8 @@ StatsSchema = Schema(
     Coords=ArrayOf(GOB_INT, 3),
 )
 ```
+
+Every descriptor a schema field takes (a `GOB_*` constant, a `Schema`, `SliceOf`, `MapOf`, `ArrayOf`, `Marshaler` or `SemanticType`) is a `pygob.FieldType`, the type to annotate your own code with.
 
 The same descriptors work with `@gobstruct`:
 

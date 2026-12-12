@@ -14,6 +14,7 @@ from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
 from pygob.codecs import Unrepresentable
 from pygob.types import (
     ArrayOf,
+    FieldType,
     FrozenGobStruct,
     GobEncoded,
     GobStruct,
@@ -526,7 +527,9 @@ class Decoder:
         finally:
             self._depth -= 1
 
-    def _decode_struct(self, type_id: int, struct_t: StructWireType, cur: BufferReader) -> GobStruct:
+    def _decode_struct(
+        self, type_id: int, struct_t: StructWireType, cur: BufferReader
+    ) -> GobStructBase:
         """Decode a struct value, building a GobStruct.
 
         Reads delta-encoded field numbers until a zero delta terminates the
@@ -617,14 +620,14 @@ class Decoder:
             object.__setattr__(value, "go_name", go_name)
         return value
 
-    def _decode_list(self, elem_type_id: int, count: int, cur: BufferReader) -> list:
+    def _decode_list(self, elem_type_id: int, count: int, cur: BufferReader) -> list[Any]:
         """Decode *count* elements of *elem_type_id* into a list.
 
         The list grows as elements arrive, because *count* comes from the
         stream.  No element begins at the end of a message, so running out
         there means the count is wrong.
         """
-        result: list = []
+        result: list[Any] = []
         append = result.append
         for _ in range(count):
             if not cur.remaining():
@@ -635,7 +638,9 @@ class Decoder:
             append(self._decode_typed(elem_type_id, cur))
         return result
 
-    def _decode_map(self, key_type_id: int, elem_type_id: int, cur: BufferReader) -> dict:
+    def _decode_map(
+        self, key_type_id: int, elem_type_id: int, cur: BufferReader
+    ) -> dict[Any, Any]:
         """Decode a map: a uint count, then that many (key, value) pairs.
 
         A key is decoded in hashable form, as a Python ``dict`` requires: a
@@ -644,7 +649,7 @@ class Decoder:
         map, which Go does not allow, is an error.
         """
         count = cur.read_uint()
-        result: dict = {}
+        result: dict[Any, Any] = {}
         for i in range(count):
             if not cur.remaining():
                 raise GobDecodeError(
@@ -739,7 +744,7 @@ class Decoder:
                 schema.fields[f.name] = self._schema_for_type_id(f.id, set())
         return schema
 
-    def _schema_for_type_id(self, type_id: int, pending: set[int]) -> Any:
+    def _schema_for_type_id(self, type_id: int, pending: set[int]) -> FieldType:
         """Return a field type descriptor for *type_id*.
 
         Returns bootstrap type IDs for primitives, a ``Schema`` for struct

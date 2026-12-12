@@ -19,6 +19,7 @@ pygob/
 ├── wire.py              # Wire type definitions, bootstrap type IDs (1-23), wireType struct decoding
 ├── decoder.py           # Decoder class: stream-oriented, reads type defs + values; the limits
 ├── encoder.py           # Encoder class: stream-oriented, emits type defs + values
+├── py.typed             # PEP 561 marker: the annotations are checked by mypy --strict
 
 tests/
 ├── generate_testdata.go # Go program: encodes values → .gob + .json sidecar files
@@ -34,6 +35,7 @@ tests/
 ├── test_error_handling.py # Malformed input and the limits (depth, zero-value budget)
 ├── test_examples.py      # The codepuke.com snippets (never rename snippet markers or topic ids)
 ├── test_docs.py          # Every ```python block in README.md and docs/ runs on its own
+├── test_typing.py        # mypy --strict over pygob/ (config in pyproject.toml)
 └── test_*.py             # Interfaces, map keys, marshalers, strings, integration
 
 tests/go.mod              # Go module github.com/codepuke/pygob/tests: generate_testdata.go and go_verify/
@@ -221,6 +223,7 @@ uv run pytest -x                       # stop on first failure
 uv run pytest tests/test_go_verify.py  # run Go cross-validation tests (requires go on PATH)
 go -C tests run generate_testdata.go   # regenerate test fixtures (deterministic)
 go -C tests vet ./...                  # vet the generator and go_verify
+uv run mypy                            # strict type check of pygob/ (test_typing.py runs it too)
 go -C tests run ./go_verify struct_simple < tests/testdata/struct_simple.gob  # manually test Go verifier
 ```
 
@@ -240,7 +243,7 @@ Byte-level comparison against Go `.gob` files is a secondary check used where de
 
 ## Code style
 
-- Type hints on all public API functions
+- Type hints everywhere: `mypy --strict` passes (`[tool.mypy]` in pyproject.toml; `tests/test_typing.py` runs it). A field type descriptor is annotated `FieldType`
 - Docstrings on all public classes and methods
 - No dependencies beyond the standard library
 - Raise specific exceptions: `GobDecodeError`, `GobEncodeError`

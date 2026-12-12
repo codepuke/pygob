@@ -115,6 +115,10 @@ StatsSchema = Schema(
 )
 ```
 
+Every descriptor a schema field takes (a `GOB_*` constant, a `Schema`,
+`SliceOf`, `MapOf`, `ArrayOf`, `Marshaler` or `SemanticType`) is a
+`pygob.FieldType`, the type to annotate your own code with.
+
 With `@gobstruct`, the equivalent annotations are inferred:
 
 ```python

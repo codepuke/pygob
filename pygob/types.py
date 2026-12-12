@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import reprlib
-from typing import Any, Callable, get_args, get_origin
+from collections.abc import ItemsView, Iterator, KeysView, ValuesView
+from typing import Any, Callable, TypeAlias, TypeVar, get_args, get_origin
 
 from datetime import timedelta as _timedelta
 
@@ -142,7 +143,7 @@ class SliceOf:
     collections.
     """
 
-    def __init__(self, elem_type: int | Schema | SliceOf | MapOf | ArrayOf) -> None:
+    def __init__(self, elem_type: FieldType) -> None:
         self.elem_type = elem_type
 
     def __repr__(self) -> str:
@@ -168,11 +169,7 @@ class MapOf:
     type ID, a ``Schema``, or another collection descriptor.
     """
 
-    def __init__(
-        self,
-        key_type: int | Schema | SliceOf | MapOf | ArrayOf,
-        val_type: int | Schema | SliceOf | MapOf | ArrayOf,
-    ) -> None:
+    def __init__(self, key_type: FieldType, val_type: FieldType) -> None:
         self.key_type = key_type
         self.val_type = val_type
 
@@ -199,11 +196,7 @@ class ArrayOf:
     collection descriptor.  *length* is the fixed number of elements.
     """
 
-    def __init__(
-        self,
-        elem_type: int | Schema | SliceOf | MapOf | ArrayOf,
-        length: int,
-    ) -> None:
+    def __init__(self, elem_type: FieldType, length: int) -> None:
         self.elem_type = elem_type
         self.length = length
 
@@ -286,10 +279,10 @@ class Schema:
     or SemanticType instances for named primitive types (GOB_DURATION, etc.).
     """
 
-    def __init__(self, name: str, **fields: int | Schema | SliceOf | MapOf | ArrayOf | Marshaler | SemanticType) -> None:
+    def __init__(self, name: str, **fields: FieldType) -> None:
         self.name = name
         # Preserve insertion order (Python 3.7+ dicts are ordered)
-        self.fields: dict[str, int | Schema | SliceOf | MapOf | ArrayOf | Marshaler | SemanticType] = dict(fields)
+        self.fields: dict[str, FieldType] = dict(fields)
 
     # A decoded recursive type (``type Node struct { Next *Node }``) has a
     # schema that contains itself; it prints as ``...`` where it recurs.
@@ -302,6 +295,9 @@ class Schema:
         if not isinstance(other, Schema):
             return NotImplemented
         return _desc_eq(self, other, set())
+
+
+_T = TypeVar("_T")
 
 
 class GobStructBase:
@@ -338,7 +334,7 @@ class GobStructBase:
         gob_schema: Schema,
         fields: dict[str, Any],
         go_name: str | None = None,
-    ) -> Any:
+    ) -> GobStructBase:
         """Return a struct that owns *fields*, without copying it.
 
         The decoder uses this: field names come from the stream, so they need
@@ -357,19 +353,19 @@ class GobStructBase:
     def __getitem__(self, key: str) -> Any:
         return self._fields[key]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return iter(self._fields)
 
     def __len__(self) -> int:
         return len(self._fields)
 
-    def keys(self):
+    def keys(self) -> KeysView[str]:
         return self._fields.keys()
 
-    def values(self):
+    def values(self) -> ValuesView[Any]:
         return self._fields.values()
 
-    def items(self):
+    def items(self) -> ItemsView[str, Any]:
         return self._fields.items()
 
     def __contains__(self, key: object) -> bool:
@@ -505,7 +501,7 @@ class GobEncoded:
     def __repr__(self) -> str:
         return f"GobEncoded({self.type_name!r}, {self.data!r}, {self.kind!r})"
 
-    def __reduce__(self) -> tuple:
+    def __reduce__(self) -> tuple[type[GobEncoded], tuple[str, bytes, str]]:
         return (GobEncoded, (self.type_name, self.data, self.kind))
 
 
@@ -542,6 +538,14 @@ class Marshaler:
         return hash(("Marshaler", self.type_name, self.kind))
 
 
+#: A field type descriptor: what a :class:`Schema` field, a collection's
+#: element or key, or a :class:`GobInterface`'s concrete type is described by.
+#: A bootstrap type ID (``GOB_INT`` and the other ``GOB_*`` constants), a
+#: ``Schema`` for a struct, ``SliceOf``, ``MapOf`` or ``ArrayOf`` for a
+#: collection, ``Marshaler`` for a marshaler type, or a ``SemanticType``.
+FieldType: TypeAlias = int | Schema | SliceOf | MapOf | ArrayOf | Marshaler | SemanticType
+
+
 class GobInterface:
     """A value to encode as a Go interface value, with its concrete type.
 
@@ -574,10 +578,10 @@ class GobInterface:
     __slots__ = ("go_name", "wire_type", "value")
 
     go_name: str
-    wire_type: Any
+    wire_type: FieldType
     value: Any
 
-    def __init__(self, go_name: str, wire_type: Any, value: Any) -> None:
+    def __init__(self, go_name: str, wire_type: FieldType, value: Any) -> None:
         if not isinstance(go_name, str) or not go_name:
             raise ValueError(f"GobInterface needs a Go type name, got {go_name!r}")
         if type(wire_type) is int and wire_type == GOB_INTERFACE:
@@ -608,7 +612,7 @@ class GobInterface:
     def __repr__(self) -> str:
         return f"GobInterface({self.go_name!r}, {self.wire_type!r}, {self.value!r})"
 
-    def __reduce__(self) -> tuple:
+    def __reduce__(self) -> tuple[type[GobInterface], tuple[str, FieldType, Any]]:
         return (GobInterface, (self.go_name, self.wire_type, self.value))
 
 
@@ -647,7 +651,7 @@ _SCHEMA_ATTR = "__gob_schema__"
 
 
 
-def gobstruct(name: str):
+def gobstruct(name: str) -> Callable[[type[_T]], type[_T]]:
     """Decorator that attaches a gob Schema to a dataclass.
 
     Usage::
@@ -664,11 +668,11 @@ def gobstruct(name: str):
     (nested struct), and any type registered via :func:`register_semantic_type`.
     """
 
-    def decorator(cls):
+    def decorator(cls: type[_T]) -> type[_T]:
         if not dataclasses.is_dataclass(cls):
             raise TypeError(f"@gobstruct requires a dataclass, got {cls!r}")
 
-        field_types: dict[str, int | Schema | SliceOf | MapOf | ArrayOf | SemanticType] = {}
+        field_types: dict[str, FieldType] = {}
         for f in dataclasses.fields(cls):
             annotation = f.type
             # If annotation is a string (PEP 563 / from __future__ annotations), resolve it
@@ -681,20 +685,20 @@ def gobstruct(name: str):
             gob_type = _resolve_annotation(annotation)
             field_types[f.name] = gob_type
 
-        schema = Schema(name, **field_types)
-        cls.__gob_schema__ = schema
+        setattr(cls, _SCHEMA_ATTR, Schema(name, **field_types))
         return cls
 
     return decorator
 
 
-def _resolve_annotation(annotation: Any) -> int | Schema | SliceOf | MapOf | ArrayOf | SemanticType:
+def _resolve_annotation(annotation: Any) -> FieldType:
     """Resolve a Python type annotation to a gob type descriptor."""
     if annotation in _PYTHON_TO_GOB:
         return _PYTHON_TO_GOB[annotation]
     # Nested @gobstruct class
-    if hasattr(annotation, _SCHEMA_ATTR):
-        return annotation.__gob_schema__
+    schema = getattr(annotation, _SCHEMA_ATTR, None)
+    if isinstance(schema, Schema):
+        return schema
 
     # Generic aliases: list[T] → SliceOf(T), dict[K, V] → MapOf(K, V)
     origin = get_origin(annotation)

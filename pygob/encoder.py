@@ -20,6 +20,7 @@ from pygob.codec import (
 from pygob.exceptions import GobEncodeError
 from pygob.types import (
     ArrayOf,
+    FieldType,
     GobEncoded,
     GobInterface,
     GobStructBase,
@@ -67,12 +68,12 @@ class Encoder:
         self._schema_registry: dict[str, int] = {}
         # Maps collection key tuple → assigned type ID
         # Keys: ("slice", elem_type_id) or ("map", key_type_id, elem_type_id)
-        self._collection_registry: dict[tuple, int] = {}
+        self._collection_registry: dict[tuple[object, ...], int] = {}
         self._next_id: int = FIRST_USER_ID
         # While type IDs are being assigned (see _define): the definition
         # messages to send, and the registry entries to undo on failure.
         self._pending: list[bytes] | None = None
-        self._undo: list[tuple[dict, Any]] = []
+        self._undo: list[tuple[dict[Any, int], Any]] = []
         # Struct schemas with an empty name, keyed by identity; held here so
         # their ids stay unique (see _struct_key).
         self._anonymous: list[Schema] = []
@@ -203,7 +204,7 @@ class Encoder:
         """
         return self._define(schema)
 
-    def _define(self, field_desc: Any) -> int:
+    def _define(self, field_desc: FieldType) -> int:
         """Return the type ID for *field_desc*, first sending the definitions it needs.
 
         Like Go's encoder, a struct type gets its ID before the types of its
@@ -244,7 +245,7 @@ class Encoder:
             self._stream.write(message)
         return type_id
 
-    def _new_id(self, registry: dict, key: Any) -> int:
+    def _new_id(self, registry: dict[Any, int], key: Any) -> int:
         """Assign the next type ID to *key* in *registry* (during a walk)."""
         type_id = self._next_id
         self._next_id += 1
@@ -252,7 +253,7 @@ class Encoder:
         self._undo.append((registry, key))
         return type_id
 
-    def _type_id(self, field_desc: Any) -> int:
+    def _type_id(self, field_desc: FieldType) -> int:
         """Return the type ID for *field_desc*, queueing any new definitions (during a walk)."""
         if isinstance(field_desc, Schema):
             return self._struct_type_id(field_desc)
@@ -317,7 +318,7 @@ class Encoder:
         )
         return type_id
 
-    def _collection_type_id(self, key: tuple, wire: Callable[[int], bytes]) -> int:
+    def _collection_type_id(self, key: tuple[object, ...], wire: Callable[[int], bytes]) -> int:
         """Return the type ID registered under *key*, queueing a definition built by *wire* if new."""
         type_id = self._collection_registry.get(key)
         if type_id is None:
@@ -344,8 +345,8 @@ class Encoder:
         value: object,
         *,
         schema: Schema | None = None,
-        elem_type: int | None = None,
-        key_type: int | None = None,
+        elem_type: FieldType | None = None,
+        key_type: FieldType | None = None,
         array_length: int | None = None,
     ) -> None:
         """Encode a top-level value and write it to the stream.
@@ -372,10 +373,11 @@ class Encoder:
         Args:
             value: The Python value to encode.
             schema: Optional Schema for struct encoding.
-            elem_type: Bootstrap type ID for list/dict element type (e.g.
-                ``GOB_INT``).  Required when *value* is an empty list/dict.
-            key_type: Bootstrap type ID for dict key type.  Required when
-                *value* is an empty dict.
+            elem_type: The field type descriptor of a list's or dict's
+                elements (e.g. ``GOB_INT``, a ``Schema``, ``SliceOf(...)``).
+                Required when *value* is an empty list/dict.
+            key_type: The field type descriptor of a dict's keys.  Required
+                when *value* is an empty dict.
             array_length: When set, encode a ``list`` as a fixed-size gob
                 array of this length rather than as a slice.  The list must
                 have exactly *array_length* elements.
@@ -483,7 +485,7 @@ class Encoder:
     # Struct value encoding helpers
     # -----------------------------------------------------------------------
 
-    def _is_zero_value(self, value: Any, field_desc: int | Schema) -> bool:
+    def _is_zero_value(self, value: Any, field_desc: FieldType) -> bool:
         """Return True if *value* is the gob zero value for *field_desc*.
 
         Zero-valued fields are omitted from the encoded struct per the gob
@@ -491,7 +493,7 @@ class Encoder:
 
         Args:
             value: The field value to check.
-            field_desc: A bootstrap type ID (int), ``GOB_DURATION``, or nested Schema.
+            field_desc: A field type descriptor.
 
         Returns:
             True if the field should be omitted from the encoded output.
@@ -500,23 +502,23 @@ class Encoder:
             return True
         if isinstance(field_desc, (Schema, SliceOf, MapOf, ArrayOf, Marshaler)):
             return False
-        if field_desc == BOOL:
-            return value == False  # noqa: E712 — intentional loose check
-        if field_desc in (INT, UINT):
-            return value == 0
-        if field_desc == FLOAT:
-            return value == 0.0
-        if field_desc == STRING:
-            return value == ""
-        if field_desc == BYTES:
-            return value == b""
-        if field_desc == COMPLEX:
-            return value == 0j
         if isinstance(field_desc, SemanticType):
-            return value == field_desc.zero
+            return bool(value == field_desc.zero)
+        if field_desc == BOOL:
+            return bool(value == False)  # noqa: E712 — intentional loose check
+        if field_desc in (INT, UINT):
+            return bool(value == 0)
+        if field_desc == FLOAT:
+            return bool(value == 0.0)
+        if field_desc == STRING:
+            return bool(value == "")
+        if field_desc == BYTES:
+            return bool(value == b"")
+        if field_desc == COMPLEX:
+            return bool(value == 0j)
         return False
 
-    def _encode_field_value(self, value: Any, field_desc: int | Schema) -> bytes:
+    def _encode_field_value(self, value: Any, field_desc: FieldType) -> bytes:
         """Encode a single struct field value according to *field_desc*.
 
         For nested struct fields the payload is the raw struct body (no
@@ -524,7 +526,7 @@ class Encoder:
 
         Args:
             value: The field value to encode.
-            field_desc: A bootstrap type ID (int) or nested Schema.
+            field_desc: A field type descriptor.
 
         Returns:
             The encoded bytes for this field.
@@ -785,7 +787,7 @@ class Encoder:
             "pass elem_type= or key_type= explicitly"
         )
 
-    def _infer_field_desc(self, value: Any) -> Any:
+    def _infer_field_desc(self, value: Any) -> FieldType:
         """Infer a field descriptor for *value*.
 
         Extends :meth:`_infer_type_id` to also handle ``GobStruct``,
@@ -819,13 +821,13 @@ class Encoder:
             return ArrayOf(self._infer_field_desc(value[0]), len(value))
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             cls_schema = getattr(type(value), "__gob_schema__", None)
-            if cls_schema is not None:
+            if isinstance(cls_schema, Schema):
                 return cls_schema
         return self._infer_type_id(value)
 
     def _resolve_elem_type(
-        self, value: list | tuple, elem_type: int | Schema | None, label: str
-    ) -> int | Schema:
+        self, value: list[Any] | tuple[Any, ...], elem_type: FieldType | None, label: str
+    ) -> FieldType:
         """Return the element field descriptor for *value*, inferring from the first element if needed.
 
         Args:
@@ -834,7 +836,7 @@ class Encoder:
             label: Human-readable collection kind for error messages.
 
         Returns:
-            A bootstrap type ID (int) or a ``Schema`` for struct element types.
+            The elements' field type descriptor.
 
         Raises:
             GobEncodeError: if *value* is empty and *elem_type* is None.

@@ -296,7 +296,7 @@ class BufferReader:
         u = self.read_uint()
         if u >> 64:
             raise GobDecodeError("float wider than 64 bits")
-        (x,) = struct.unpack("<d", u.to_bytes(8, "big"))
+        x: float = struct.unpack("<d", u.to_bytes(8, "big"))[0]
         return x
 
     def read_complex(self) -> complex:

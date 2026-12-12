@@ -31,3 +31,6 @@ pip install https://github.com/codepuke/pygob/releases/download/v0.1.0/pygob-0.1
 pygob has no dependencies beyond the Python standard library. Nothing needs to
 be compiled, and Go does not need to be installed to use it. Go is only
 required to regenerate this project's own test fixtures.
+
+pygob is typed: the package ships a `py.typed` marker, and its annotations pass
+`mypy --strict`, so a type checker checks your calls into it.
