@@ -15,7 +15,7 @@ Working log for `pygob`. Claude Code reads this at the start of each session and
 **Last session:** 2026-12-11 (Session 4), the round-3 rulings. See the handoff entry below.
 **Branch:** main (commits not pushed; the lead reviews and pushes).
 
-**Next session:** No open items in "Discovered work". CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
+**Next session:** "Discovered work" item 12 (a decision, not a bug fix). CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
 
 ---
 
@@ -75,6 +75,9 @@ Resolved: `mypy --strict` passes over `pygob/` (configured in pyproject, run by 
 Resolved: decode with `wrap_interfaces=True` and every interface value comes back as a `GobInterface` that re-encodes as it came, including a top-level `any` holding a struct, which Go refused before.
 
 Item 8's remainder, kept apart because the spec settled structs only. The README and docs/02 say so. An opt-in `GobInterface`-returning decode mode is the likely fix; it needs a cross-port decision.
+
+### 12. A map key holding a non-nil pointer to a slice or map is refused, with a wrong reason
+Go allows a slice or a map in a key struct through a pointer (`type PK struct{ N int; S *[]int }` is comparable), and gob flattens the pointer, so the key's field is a plain slice on the wire. pygob raises `GobDecodeError: map key holds a slice (type_id 65), which is not hashable; Go does not allow one either` (D4), and the last clause is wrong for pointers. A nil pointer decodes (to `None`, since `d5ddd30`). Repro: `go run` a program that encodes `s := []int{1}; map[PK]int{{N: 1, S: &s}: 1}` and pass the bytes to `pygob.decode`. Decoding it needs a hashable form for a slice or map inside a key (a tuple, a frozen mapping), which is a cross-port decision; at least the message should say "through a pointer".
 
 ---
 
@@ -193,8 +196,10 @@ New fixtures (generated; existing fixtures unchanged): `zero_value_budget_fits`,
 - `74eb0ab` Add wrap_interfaces: keep every interface value's Go name (N1)
 - `2b52b6f` Add CI: Go checks, fixture freshness and the test suite (N10)
 - `95875e2` Prepare v0.2.0: version, install snippets, CHANGELOG (N8)
+- `fc2e299` PROGRESS.md: round-3 items, decisions and handoff
+- `d5ddd30` Keep an unsent slice or map field of a map key None (N4 follow-up)
 - this file
 
-New fixtures (generated, deterministic; existing fixtures unchanged): `array_absent`, `recursive_collections`, `interface_wrapped` (from a fresh child process), `map_any_distinct_keys`. The generator's Go alias `M` is now `J`, freeing `M` for `type M map[string]M`. New `go_verify` cases `array_absent_stream` and `recursive_collections_stream`, and registrations for `Celsius`, `time.Time`, `map[string]interface{}`, `S`, `M`, `A`. New test files: `test_typing.py`, `test_arrays.py`, `test_recursive_collections.py`, `test_wrap_interfaces.py`. Suite: 1099 passed (`uv run --locked pytest`, about 20 s, also on Python 3.14); `uv run mypy` clean; ruff 99 findings, down from 103, none new.
+New fixtures (generated, deterministic; existing fixtures unchanged): `array_absent`, `recursive_collections`, `interface_wrapped` (from a fresh child process), `map_any_distinct_keys`, `map_pointer_field_key`. The generator's Go alias `M` is now `J`, freeing `M` for `type M map[string]M`. New `go_verify` cases `array_absent_stream`, `recursive_collections_stream` and `map_pointer_field_key`, and registrations for `Celsius`, `time.Time`, `map[string]interface{}`, `S`, `M`, `A`. New test files: `test_typing.py`, `test_arrays.py`, `test_recursive_collections.py`, `test_wrap_interfaces.py`. Suite: 1103 passed (`uv run --locked pytest`, about 20 s; 1099 also passed on Python 3.14 before the follow-up); `uv run mypy` clean; ruff 99 findings, down from 103, none new.
 
-**Left:** Nothing from the rulings. Tag, push, release assets and the first CI run are the lead's.
+**Left:** Nothing from the rulings; "Discovered work" item 12. Tag, push, release assets and the first CI run are the lead's.
