@@ -77,7 +77,9 @@ better but loses the bytes, and can make distinct map keys collide.
 
 `decode()` raises `GobDecodeError` for a truncated stream, an unknown type id,
 or malformed data, and its subclass `EndOfStreamError` when the stream has
-ended cleanly.
+ended cleanly. A framing error, a corrupt message length or a stream cut inside
+a message, is fatal: every later `decode()` on that `Decoder` raises
+`GobDecodeError` too (see [Streams](05-streams.md#decoding-until-the-stream-is-exhausted)).
 
 ```python
 import pygob

@@ -37,6 +37,18 @@ through. `EndOfStreamError` is a subclass of `GobDecodeError`, so a loop that
 catches the broader class still terminates; it just cannot tell a finished
 stream from a damaged one.
 
+Most errors spoil only the value they occur in: a value of an unknown type, a
+string that is not UTF-8, a codec that rejects its bytes. The message around it
+was well framed, so the next `decode()` reads on from the next message. A
+framing error is different, because after one the decoder cannot tell where
+the next message starts: a message length longer than 8 bytes, a length at or
+over the 1 GiB limit, or a stream that ends inside a length or a message body.
+Those are fatal. Every later `decode()` raises `GobDecodeError` ("gob stream
+unusable after an earlier framing error: ...", with the first error as its
+`__cause__`), and none raises `EndOfStreamError`, so a damaged stream is never
+taken for a finished one. (Go's decoder reads on from the wrong place, decodes
+garbage, and loses the values after it.)
+
 Any file-like object works: a real file, a socket wrapped in a file object, or a
 `BytesIO`. `Decoder` reads only as far as each message requires, so it can be
 pointed at a stream that is still being written.

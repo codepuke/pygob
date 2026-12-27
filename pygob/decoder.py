@@ -242,6 +242,8 @@ class Decoder:
         self._depth = 0
         # Above zero while a map key is decoded: composites decode hashable.
         self._in_key = 0
+        # The framing error that made the stream unusable, if one has.
+        self._broken: GobDecodeError | None = None
 
     def register_codec(
         self,
@@ -308,7 +310,9 @@ class Decoder:
 
         Raises:
             GobDecodeError: on a malformed or oversized count, or a stream that
-                ends inside the count or the body.
+                ends inside the count or the body.  Those are framing errors,
+                which leave no way to find the next message, so they are fatal
+                (see :meth:`_framing_error`).
         """
         head = self._read_upto(1)
         if not head:
@@ -319,25 +323,36 @@ class Decoder:
         else:
             n = 256 - b
             if n > 8:
-                raise GobDecodeError(f"invalid message length: byte count {n} exceeds 8")
+                raise self._framing_error(f"invalid message length: byte count {n} exceeds 8")
             rest = self._read_upto(n)
             if len(rest) < n:
-                raise GobDecodeError("unexpected EOF inside a message length")
+                raise self._framing_error("unexpected EOF inside a message length")
             count = int.from_bytes(rest, "big")
         if count == 0:
             raise GobDecodeError("empty message")
         if count >= MAX_MESSAGE_SIZE:
-            raise GobDecodeError(
+            raise self._framing_error(
                 f"message length {count} exceeds the limit of {MAX_MESSAGE_SIZE} bytes"
             )
         body = self._read_upto(count)
         if len(body) < count:
-            raise GobDecodeError(
+            raise self._framing_error(
                 f"unexpected EOF: message of {count} bytes ends after {len(body)}"
             )
         if self._zero_rate is not None:
             self._zero_budget += self._zero_rate * count
         return body
+
+    def _framing_error(self, message: str) -> GobDecodeError:
+        """Return the error for a broken frame, and keep it: the stream is unusable.
+
+        After a corrupt length or a stream cut inside a message, the decoder
+        cannot tell where the next message starts; Go reads on from the wrong
+        place and decodes garbage.  So every later :meth:`decode` raises,
+        naming this error, rather than guess or report a clean end.
+        """
+        self._broken = GobDecodeError(message)
+        return self._broken
 
     def _read_upto(self, n: int) -> bytes:
         """Read *n* bytes from the stream, or fewer if it ends first.
@@ -473,8 +488,17 @@ class Decoder:
             EndOfStreamError: if the stream ended cleanly, where the next
                 value would have begun.  It is a ``GobDecodeError`` subclass.
             GobDecodeError: if the stream is truncated or malformed, a type is
-                unknown, or the value nests too deeply.
+                unknown, or the value nests too deeply.  An error inside a
+                well-framed message spoils only its value, and the next call
+                reads on.  A framing error (a message length longer than 8
+                bytes or at the size limit, or a stream that ends inside a
+                length or a message) is fatal: every later call raises
+                ``GobDecodeError`` naming it, never ``EndOfStreamError``.
         """
+        if self._broken is not None:
+            raise GobDecodeError(
+                f"gob stream unusable after an earlier framing error: {self._broken}"
+            ) from self._broken
         # Like encoding/gob, drop whatever a failed decode left unread.
         self._cur.reset(b"")
         self._depth = 0

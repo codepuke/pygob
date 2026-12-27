@@ -270,7 +270,7 @@ except EndOfStreamError:
     pass  # stream exhausted; a truncated stream raises GobDecodeError
 ```
 
-`EndOfStreamError` subclasses `GobDecodeError`, and only a stream that stops exactly where a new value would begin raises it. A stream cut anywhere else raises a plain `GobDecodeError`.
+`EndOfStreamError` subclasses `GobDecodeError`, and only a stream that stops exactly where a new value would begin raises it. A stream cut anywhere else raises a plain `GobDecodeError`. A framing error (a corrupt message length, or a stream cut inside a message) is fatal: every later `decode()` raises `GobDecodeError` naming it, never `EndOfStreamError`. An error inside a well-framed message spoils only that value.
 
 ## Interface values
 

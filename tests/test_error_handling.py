@@ -1104,3 +1104,53 @@ def test_codec_failure_is_a_decode_error():
     with pytest.raises(GobDecodeError, match="codec for 'Time'") as excinfo:
         Decoder(io.BytesIO(data), codecs=DEFAULT_CODECS).decode()
     assert isinstance(excinfo.value.__cause__, ValueError)
+
+
+# ---------------------------------------------------------------------------
+# Framing errors are fatal: every later decode() raises
+# ---------------------------------------------------------------------------
+
+_GOOD = _value(INT, b"\x00" + encode_int(1))
+
+
+@pytest.mark.parametrize(
+    "corrupt,match",
+    [
+        pytest.param(bytes([0xF7]) + bytes(range(1, 10)), "byte count 9 exceeds 8", id="length-of-9-bytes"),
+        pytest.param(encode_uint(1 << 30) + b"\x04\x00\x02", "exceeds the limit", id="length-at-the-limit"),
+        # A stream that ends inside a length or a body: nothing follows.
+        pytest.param(b"\xfe\x01", "inside a message length", id="eof-in-length"),
+        pytest.param(b"\x05\x04\x00", "message of 5 bytes ends after 2", id="eof-in-body"),
+    ],
+)
+def test_framing_error_is_sticky(corrupt: bytes, match: str):
+    """After a framing error the decoder cannot know where the next message
+    starts, so it does not guess: every later decode() raises, naming the
+    first error, and none reports a clean end, though a good value may
+    follow. (Go reads garbage after a corrupt length and loses the good
+    value.)"""
+    tail = b"" if corrupt.startswith((b"\xfe", b"\x05")) else _GOOD
+    dec = Decoder(io.BytesIO(_GOOD + corrupt + tail))
+    assert dec.decode() == 1
+    with pytest.raises(GobDecodeError, match=match) as first:
+        dec.decode()
+    for _ in range(3):
+        with pytest.raises(GobDecodeError) as later:
+            dec.decode()
+        assert type(later.value) is GobDecodeError
+        assert str(later.value) == (
+            f"gob stream unusable after an earlier framing error: {first.value}"
+        )
+        assert later.value.__cause__ is first.value
+
+
+def test_error_inside_a_message_is_not_sticky():
+    """An error inside a well-framed message leaves the stream readable."""
+    data = _GOOD + _value(_S, b"\x00") + _GOOD   # type 65 was never defined
+    dec = Decoder(io.BytesIO(data))
+    assert dec.decode() == 1
+    with pytest.raises(GobDecodeError, match="unknown type_id"):
+        dec.decode()
+    assert dec.decode() == 1
+    with pytest.raises(EndOfStreamError):
+        dec.decode()
