@@ -426,3 +426,16 @@ def test_unrepresentable_is_not_an_error():
     dec = Decoder(io.BytesIO(data))
     dec.register_codec("Blob", codec)
     assert dec.decode().P == GobEncoded("Blob", b"\x01", "gob")
+
+
+def test_absent_marshaler_field_is_none_with_codecs(go_verify):
+    """Go's Event{}: a zero time.Time and a zero UUID are not sent, as a nil
+    pointer would not be, so the fields are None with codecs too (not Go's
+    zero time), and None re-encodes as absent, which Go reads back as zero."""
+    events = _decode_all(EVENTS_GOB, codecs=DEFAULT_CODECS)
+    assert events[2].At is None and events[2].ID is None
+    buf = io.BytesIO()
+    Encoder(buf, codecs=DEFAULT_CODECS).encode(events[2])
+    result = go_verify("event_stream", buf.getvalue())
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == [EVENTS_SPEC["values"][2]]

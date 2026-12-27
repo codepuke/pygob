@@ -630,11 +630,13 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `map[K]V` | `dict` (`FrozenMap` in a map key); a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |
-| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
+| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered; an absent field is `None` (Go omits a zero value and a nil pointer alike) | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime` (`GobEncoded` beyond its range) | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
 | `time.Duration` | `int` (nanoseconds) | `timedelta` with `GOB_DURATION` in schema |
 | any named primitive (e.g. `type Status string`) | underlying primitive | custom Python type with `SemanticType` |
+
+An absent marshaler field (Go leaves out a zero `time.Time` and a nil `*time.Time` alike, and the wire cannot tell them apart) decodes to `None`, with codecs or without, and `None` re-encodes as absent. A zero `datetime` you set yourself is sent where Go would omit it, which Go reads as the zero time anyway.
 
 A nil Go map (or a nil `*map[K]V`) and an empty one both decode to an empty `dict`, and an empty `dict` re-encodes as an empty map, so Go reads a non-nil map back; set the field to `None` to send Go a nil map. An empty slice is left out, as Go leaves out a nil or empty one.
 

@@ -275,3 +275,11 @@ What counts as zero depends on the field's kind, as in Go's encoder:
 
 The decoder fills absent fields back in: an absent slice is `[]`, an absent
 map `{}`, and an absent array, struct, interface or marshaler `None`.
+
+A marshaler field, such as a `time.Time`, is the one kind where Go and pygob
+differ. Go leaves one out when it holds the type's zero value (`IsZero()`) and
+when it is a nil pointer, alike, so an absent one decodes to `None`, codecs or
+not, and `None` re-encodes as absent, which Go reads back as it was. pygob
+cannot ask a marshaler value whether it is zero, so a zero time you set
+yourself is sent; Go reads it as the zero time, the same value, so that is
+harmless.

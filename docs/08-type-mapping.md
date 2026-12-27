@@ -20,11 +20,20 @@ title: Type Mapping & Limitations
 | `map[K]V` | `dict` (`FrozenMap` in a map key); a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct; see [Interface Values](06-interfaces.md) |
-| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
+| `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec; an absent field is `None` (see below) | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
 | `time.Time` (with `DEFAULT_CODECS`) | `datetime.datetime`, or `GobEncoded` beyond its range | `datetime` in a `Marshaler("Time", "gob")` field, or `encode_gob_encoded(dt, "Time")` |
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
 | `time.Duration` | `int` (nanoseconds) | `timedelta` with `GOB_DURATION` in the schema |
 | named primitive (e.g. `type Status string`) | underlying primitive | custom Python type via `SemanticType` |
+
+Go leaves a marshaler field out both when it holds the type's zero value (a
+zero `time.Time`, since `IsZero()` says so) and when it is a nil pointer (a nil
+`*time.Time`), and the wire cannot tell the two apart. So an absent marshaler
+field decodes to `None`, codecs or not: decoding Go's zero time would misreport
+every nil pointer. `None` encodes as an absent field again, which Go reads back
+as it was. A zero `datetime` (year 1, January 1) that you set yourself is sent,
+where Go would leave it out; Go reads it as the zero time either way, so that
+is harmless.
 
 A nil Go map (or a nil `*map[K]V`) and an empty one both decode to an empty
 `dict`, and an empty `dict` re-encodes as an empty map, so Go reads a non-nil
