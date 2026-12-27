@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -209,6 +210,22 @@ type Maps struct {
 // nil, and X. It matches mapsView in generate_testdata.go.
 func mapsView(m Maps) map[string]interface{} {
 	return map[string]interface{}{"E_nil": m.E == nil, "N_nil": m.N == nil, "S_nil": m.S == nil, "T_nil": m.T == nil, "X": m.X}
+}
+
+// pkEntries renders a map[PK]int as JSON-ready data: its entries, each the
+// key rendered by tree and the value, in order of the key's N. It matches
+// pkEntries in generate_testdata.go.
+func pkEntries(m map[PK]int) []interface{} {
+	keys := make([]PK, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].N < keys[j].N })
+	out := []interface{}{}
+	for _, k := range keys {
+		out = append(out, []interface{}{tree(reflect.ValueOf(k)), m[k]})
+	}
+	return out
 }
 
 // KeyT is a map key holding a time.Time (as in generate_testdata.go).
@@ -745,6 +762,15 @@ func run(testName string, data []byte) {
 
 	case "map_pointer_field_key":
 		decodeOne[map[PK]int](data)
+
+	// A map[PK]int whose keys' pointers may be set, rendered by pkEntries.
+	case "map_pointer_field_key_set":
+		v, err := decode[map[PK]int](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(pkEntries(v))
 
 	case "map_time_struct_keys":
 		decodeOne[map[KeyT]int](data)

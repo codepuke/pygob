@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import reprlib
-from collections.abc import ItemsView, Iterator, KeysView, ValuesView
+from collections.abc import ItemsView, Iterable, Iterator, KeysView, Mapping, ValuesView
 from typing import Any, Callable, TypeAlias, TypeVar, get_args, get_origin
 
 from datetime import timedelta as _timedelta
@@ -602,6 +602,66 @@ class FrozenGobStruct(GobStructBase):
 
     def __hash__(self) -> int:  # type: ignore[override]
         return hash((self.gob_type, frozenset(self._fields.items())))
+
+
+class FrozenMap(Mapping[Any, Any]):
+    """An immutable, hashable mapping: what a map inside a map key decodes to.
+
+    Go allows a map in a key struct through a pointer (``type K struct{ M
+    *map[string]int }``), and gob sends the map the pointer holds.  A Python
+    ``dict`` key must be hashable, so inside a key such a map decodes to a
+    ``FrozenMap``, as a slice decodes to a ``tuple``.  It reads like a
+    ``dict``, equals any mapping with the same items, as a ``frozenset``
+    equals a ``set``, and hashes as the ``frozenset`` of its items.  The
+    encoder takes it for a map, so the key re-encodes.
+
+    Go compares such a key's pointers, Python what they hold, so two Go keys
+    whose maps are equal are one key here: the decoder refuses such a map
+    rather than lose an entry.
+    """
+
+    __slots__ = ("_items",)
+
+    _items: dict[Any, Any]
+
+    def __init__(self, items: Mapping[Any, Any] | Iterable[tuple[Any, Any]] = (), **kwargs: Any) -> None:
+        object.__setattr__(self, "_items", dict(items, **kwargs))
+
+    @classmethod
+    def _of(cls, items: dict[Any, Any]) -> FrozenMap:
+        """Return a FrozenMap that owns *items*, without copying it."""
+        self = cls.__new__(cls)
+        object.__setattr__(self, "_items", items)
+        return self
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._items[key]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("FrozenMap is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("FrozenMap is immutable")
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Mapping):
+            return self._items == dict(other.items())
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._items.items()))
+
+    def __repr__(self) -> str:
+        return f"FrozenMap({self._items!r})"
+
+    def __reduce__(self) -> tuple[type[FrozenMap], tuple[dict[Any, Any]]]:
+        return (FrozenMap, (self._items,))
 
 
 #: The three marshaler interfaces gob knows, by the names pygob uses for them.

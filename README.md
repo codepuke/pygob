@@ -190,7 +190,7 @@ encode([], elem_type=GOB_INT)                  # []int{}
 encode({}, key_type=GOB_STRING, elem_type=GOB_INT)   # map[string]int{}
 ```
 
-A map key decodes in hashable form, since a `dict` key must be hashable: a struct key (Go `map[Point]int`) as a `FrozenGobStruct`, which reads like a `GobStruct` and equals one but cannot change, and an array key (`map[[2]int]string`) as a `tuple`. The encoder accepts both, so a decoded map re-encodes as it is. Go sends a struct type first reached as a map key with an empty name, so build a lookup key from the decoded key's `gob_type`, or take one from iterating over the map.
+A map key decodes in hashable form, since a `dict` key must be hashable: a struct key (Go `map[Point]int`) as a `FrozenGobStruct`, which reads like a `GobStruct` and equals one but cannot change, and an array key (`map[[2]int]string`) as a `tuple`. A key struct's `*[]T` or `*map[K]V` field holds a `tuple` or a `FrozenMap`, a hashable read-only mapping. The encoder accepts both, so a decoded map re-encodes as it is. Go sends a struct type first reached as a map key with an empty name, so build a lookup key from the decoded key's `gob_type`, or take one from iterating over the map.
 
 ### Collection descriptors in Schema
 
@@ -625,9 +625,9 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 | `complex128` | `complex` | `complex` |
 | `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
 | `[]byte` | `bytes` | `bytes`, `bytearray` or `memoryview` |
-| `[]T` | `list` | `list` or `tuple` (with `elem_type` or schema) |
+| `[]T` | `list` (`tuple` in a map key, which holds one through a pointer field) | `list` or `tuple` (with `elem_type` or schema) |
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
-| `map[K]V` | `dict`; a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
+| `map[K]V` | `dict` (`FrozenMap` in a map key); a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct (see [Interface values](#interface-values)) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)` or custom type if codec registered | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |

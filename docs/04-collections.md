@@ -55,10 +55,18 @@ key or element with an empty name, so `gob_type` may be `""`. A key taken from
 iterating over the map always works.
 
 A key struct holds a slice or a map only through a pointer (`*[]int`,
-`*map[string]int`), since Go cannot compare slices or maps. Such a field that
-was not sent is a nil pointer, so it decodes to `None` in a key, where the same
-field in any other struct decodes to `[]` or `{}`. A key whose pointer is not
-nil is a `GobDecodeError`, since the slice or map it holds cannot be hashed.
+`*map[string]int`), since Go cannot compare slices or maps, and gob sends what
+the pointer holds. In a key, such a slice decodes to a `tuple` and such a map
+to a `FrozenMap`: an immutable, hashable mapping that reads like a `dict` and
+equals any mapping with the same items. The encoder takes both back in a
+`SliceOf` or `MapOf` field, so the key re-encodes. A field that was not sent is
+a nil pointer, so it decodes to `None` in a key, where the same field in any
+other struct decodes to `[]` or `{}`.
+
+Go compares those pointers, and Python compares what they hold, so two Go keys
+whose pointers differ but point at equal slices are one key in Python. Such a
+map is a `GobDecodeError`, as any map whose distinct Go keys would collapse is
+(see [Type Mapping & Limitations](08-type-mapping.md#limitations)).
 
 ## Arrays
 

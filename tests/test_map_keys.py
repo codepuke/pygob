@@ -326,3 +326,52 @@ def test_duplicate_keys_are_an_error():
     body = encode_int(65) + b"\x00" + encode_uint(2) + (encode_int(1) + encode_int(2)) * 2
     with pytest.raises(pygob.GobDecodeError, match="map of 2 entries decodes to 1"):
         pygob.decode(definition + encode_uint(len(body)) + body)
+
+
+# ---------------------------------------------------------------------------
+# Key structs holding pointers to a slice or a map
+# ---------------------------------------------------------------------------
+
+
+def test_pointer_fields_in_a_key_decode_hashable():
+    """Go's map[PK]int with PK{N int; S *[]int; M *map[string]int}: Go allows a
+    slice or a map in a key through a pointer, and gob sends what it points
+    to. In a key, a slice decodes to a tuple and a map to a FrozenMap."""
+    decoded = _decode("map_pointer_field_key_set")
+    (full, value), (empty, other) = sorted(decoded.items(), key=lambda kv: kv[0].N)
+    assert (value, other) == (5, 6)
+    assert full.S == (1, 2) and isinstance(full.S, tuple)
+    assert full.M == {"a": 1} and isinstance(full.M, pygob.FrozenMap)
+    assert empty.S is None and empty.M is None
+    assert decoded[full] == 5
+
+
+def test_pointer_fields_in_a_key_round_trip(go_verify):
+    data, spec = load_testdata("map_pointer_field_key_set")
+    again = pygob.encode(pygob.decode(data))
+    result = go_verify("map_pointer_field_key_set", again)
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == spec["entries"]
+
+
+def test_keys_with_equal_pointees_collapse():
+    """Go compares the pointers, so two keys pointing at equal slices are two
+    keys; Python compares the values, so they would be one: refused (S12)."""
+    data, spec = load_testdata("map_pointer_field_key_equal")
+    assert spec["entries"] == 2
+    with pytest.raises(pygob.GobDecodeError, match="1 of its keys are distinct in Go but equal"):
+        pygob.decode(data)
+
+
+def test_frozen_map():
+    frozen = pygob.FrozenMap({"a": 1, "b": 2})
+    assert frozen == {"b": 2, "a": 1} and {"a": 1, "b": 2} == frozen
+    assert hash(frozen) == hash(pygob.FrozenMap({"b": 2, "a": 1}))
+    assert frozen["a"] == 1 and len(frozen) == 2 and list(frozen) == ["a", "b"]
+    assert repr(frozen) == "FrozenMap({'a': 1, 'b': 2})"
+    with pytest.raises(TypeError):
+        frozen["c"] = 3  # type: ignore[index]
+    with pytest.raises(AttributeError):
+        frozen.x = 1  # type: ignore[attr-defined]
+    assert pickle.loads(pickle.dumps(frozen)) == frozen
+    assert {frozen: "here"}[pygob.FrozenMap(a=1, b=2)] == "here"

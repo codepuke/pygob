@@ -1,0 +1,29 @@
+{
+  "checked_by": "tests/test_map_keys.py",
+  "entries": [
+    [
+      {
+        "$type": "PK",
+        "M": {
+          "a": 1
+        },
+        "N": 1,
+        "S": [
+          1,
+          2
+        ]
+      },
+      5
+    ],
+    [
+      {
+        "$type": "PK",
+        "M": null,
+        "N": 2,
+        "S": null
+      },
+      6
+    ]
+  ],
+  "type": "custom"
+}

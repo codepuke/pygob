@@ -15,9 +15,9 @@ title: Type Mapping & Limitations
 | `complex128` | `complex` | `complex` |
 | `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
 | `[]byte` | `bytes` | `bytes`, `bytearray` or `memoryview` |
-| `[]T` | `list` | `list` or `tuple` (with `elem_type` or schema) |
+| `[]T` | `list` (`tuple` in a map key, which holds one through a pointer field) | `list` or `tuple` (with `elem_type` or schema) |
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
-| `map[K]V` | `dict`; a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
+| `map[K]V` | `dict` (`FrozenMap` in a map key); a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct; see [Interface Values](06-interfaces.md) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |

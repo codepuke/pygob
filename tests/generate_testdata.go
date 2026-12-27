@@ -223,6 +223,23 @@ func timeKeys() map[KeyT]int {
 	}
 }
 
+// pkEntries renders a map[PK]int as JSON-ready data: its entries, each the
+// key rendered by tree (which follows the pointers, where fmt.Sprint would
+// print their addresses) and the value, in order of the key's N. It matches
+// pkEntries in go_verify.
+func pkEntries(m map[PK]int) []interface{} {
+	keys := make([]PK, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].N < keys[j].N })
+	out := []interface{}{}
+	for _, k := range keys {
+		out = append(out, []interface{}{tree(reflect.ValueOf(k)), m[k]})
+	}
+	return out
+}
+
 // --- Struct types that share a bare name ---
 // gob names a struct type by its bare name, so a.Point and b.Point both
 // travel as "Point", with distinct type IDs.
@@ -820,6 +837,21 @@ func main() {
 	gen(dir, "top_nil_interface",
 		func(e *gob.Encoder) { must(e.Encode(&nilAny)) },
 		J{"type": "custom", "checked_by": nilTests, "values": []interface{}{nil}})
+
+	// --- Struct keys holding pointers to a slice and a map that are not
+	// nil: decoded to a tuple and a FrozenMap. Then two keys whose pointers
+	// differ but point at equal values: distinct in Go, which compares the
+	// pointers, and equal in Python, which compares what they hold ---
+	ints, counts := []int{1, 2}, map[string]int{"a": 1}
+	pointerKeys := map[PK]int{{N: 1, S: &ints, M: &counts}: 5, {N: 2}: 6}
+	write(dir, "map_pointer_field_key_set", sortedMapStream(pointerKeys), J{
+		"type": "custom", "checked_by": "tests/test_map_keys.py", "entries": pkEntries(pointerKeys),
+	})
+	one, other := []int{1}, []int{1}
+	samePointees := map[PK]int{{N: 1, S: &one}: 7, {N: 1, S: &other}: 7}
+	write(dir, "map_pointer_field_key_equal", encodeOne(samePointees), J{
+		"type": "custom", "checked_by": "tests/test_map_keys.py", "entries": len(samePointees),
+	})
 
 	// --- Map keys distinct in Go that collapse as datetimes: written by a
 	// fresh process, since this one sends time.Time unnamed by now ---

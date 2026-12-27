@@ -16,6 +16,7 @@ from pygob.types import (
     ArrayOf,
     FieldType,
     FrozenGobStruct,
+    FrozenMap,
     GobEncoded,
     GobInterface,
     GobStruct,
@@ -573,15 +574,15 @@ class Decoder:
                     )
                 items = self._decode_list(wt.array_t.elem, count, cur)
                 return tuple(items) if self._in_key else items
-            if self._in_key:
-                raise GobDecodeError(
-                    f"map key holds a {'slice' if wt.slice_t is not None else 'map'} "
-                    f"(type_id {type_id}), which is not hashable; Go does not allow one either"
-                )
+            # In a map key, a slice or a map can only be what a pointer field
+            # holds (Go cannot compare slices or maps): a tuple and a
+            # FrozenMap, which hash.
             if wt.slice_t is not None:
-                return self._decode_list(wt.slice_t.elem, cur.read_uint(), cur)
+                items = self._decode_list(wt.slice_t.elem, cur.read_uint(), cur)
+                return tuple(items) if self._in_key else items
             assert wt.map_t is not None  # decode_wire_type guarantees one variant
-            return self._decode_map(wt.map_t.key, wt.map_t.elem, cur)
+            entries = self._decode_map(wt.map_t.key, wt.map_t.elem, cur)
+            return FrozenMap._of(entries) if self._in_key else entries
         finally:
             self._depth -= 1
 
@@ -717,15 +718,23 @@ class Decoder:
         """Decode a map: a uint count, then that many (key, value) pairs.
 
         A key is decoded in hashable form, as a Python ``dict`` requires: a
-        struct as a :class:`FrozenGobStruct` and an array as a ``tuple``, at
-        any depth, inside an interface key too.  A key holding a slice or a
-        map, which Go does not allow, is an error.
+        struct as a :class:`FrozenGobStruct`, an array or a slice as a
+        ``tuple`` and a map as a :class:`FrozenMap`, at any depth, inside an
+        interface key too.  (A Go key holds a slice or a map only through a
+        pointer field.)
 
         Go's keys are distinct, so if two of them decode to equal Python
         values (``int(1)`` and ``int64(1)`` in an interface, one instant in
         two zones as datetimes) the map is refused rather than decoded with
         an entry lost; so is a map whose keys flood one hash.
         """
+        key_wt = self._type_registry.get(key_type_id)
+        if key_wt is not None and (key_wt.slice_t is not None or key_wt.map_t is not None):
+            raise GobDecodeError(
+                f"map key type is a {'slice' if key_wt.slice_t is not None else 'map'} "
+                f"(type_id {key_type_id}), which Go does not allow; a key struct "
+                "holds one only through a pointer field"
+            )
         count = cur.read_uint()
         result: dict[Any, Any] = {}
         # Keys per hash value, counted once a map is big enough to flood.
