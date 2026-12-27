@@ -385,3 +385,33 @@ def test_interface_name_must_be_utf8():
     bad = good.replace(name, b"\x05Poin\xff" + encode_int(66))
     with pytest.raises(pygob.GobDecodeError, match="interface type name"):
         pygob.decode(bad)
+
+
+# ---------------------------------------------------------------------------
+# Interface type names Go's decoder accepts
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["main." + "X" * 1100, "é" * 513], ids=["ascii", "two-byte"])
+def test_interface_name_over_1024_bytes_is_refused(name):
+    """Go's decoder refuses a concrete type name over 1,024 bytes, so the
+    encoder does not write one: a GobInterface's, a struct's go_name, or a
+    registered name. The bytes are counted in UTF-8."""
+    size = len(name.encode())
+    message = rf"interface type name of {size} bytes exceeds the 1024-byte limit Go's decoder accepts"
+    with pytest.raises(GobEncodeError, match=message):
+        pygob.encode(GobInterface(name, GOB_INT, 1))
+    point = GobStruct("Point", POINT, X=1, Y=2)
+    point.go_name = name
+    with pytest.raises(GobEncodeError, match=message):
+        pygob.encode({"Name": "n", "Value": point}, schema=CONTAINER)
+    enc = Encoder(io.BytesIO())
+    enc.register(name, POINT)
+    with pytest.raises(GobEncodeError, match=message):
+        enc.encode({"Name": "n", "Value": GobStruct("Point", POINT, X=1, Y=2)}, schema=CONTAINER)
+
+
+def test_interface_name_of_1024_bytes_is_written():
+    name = "main." + "X" * 1019
+    data = pygob.encode(GobInterface(name, GOB_INT, 1))
+    assert pygob.decode(data, wrap_interfaces=True) == GobInterface(name, GOB_INT, 1)

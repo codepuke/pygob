@@ -155,7 +155,9 @@ such as `main.Point`. `wire_type` is a field type descriptor, as in a `Schema`
 (`GOB_INT`, `SliceOf(GOB_STRING)`, a `Schema` for a struct); it cannot be
 `GOB_INTERFACE`, since an interface always holds a value of a concrete type.
 The value may hold further interfaces, such as a `[]interface {}` of
-`GobInterface` elements.
+`GobInterface` elements. Go's decoder refuses a name longer than 1,024 bytes of
+UTF-8, so the encoder raises `GobEncodeError` for one rather than write it,
+whether it comes from a `GobInterface`, a struct's `go_name` or `register`.
 
 On the Go side, every type that arrives in an interface must be registered
 with `gob.Register`, except the ones Go registers itself: the basic types

@@ -825,6 +825,7 @@ class Encoder:
         if isinstance(value, GobInterface):
             desc = value.wire_type
             go_name = value.go_name
+            name = _interface_name(go_name)
             try:
                 concrete_type_id = self._define(desc)
                 if isinstance(desc, Schema):
@@ -855,13 +856,14 @@ class Encoder:
                     "with the name Go registered, such as "
                     "GobInterface('main.Point', schema, value)"
                 )
+            name = _interface_name(go_name)
             concrete_type_id = self._emit_type_definition(schema)
             try:
                 self._put_struct(value, schema, body)
             except GobEncodeError as exc:
                 _locate(exc, ("iface", go_name))
                 raise
-        out += encode_string(go_name)
+        out += name
         out += encode_int(concrete_type_id)
         out += encode_uint(len(body))
         out += body
@@ -1322,6 +1324,27 @@ def _infer_scalar(value: object) -> int | None:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return BYTES
     return None
+
+
+#: encoding/gob's decoder refuses an interface's concrete type name longer
+#: than this many bytes (decode.go), and so does pygob's.
+_MAX_INTERFACE_NAME = 1024
+
+
+def _interface_name(go_name: str) -> bytes:
+    """Return *go_name* encoded as gob writes an interface's concrete type name.
+
+    Raises:
+        GobEncodeError: if it is longer than Go's decoder accepts.
+    """
+    name = encode_string(go_name)
+    size = len(go_name.encode("utf-8", "surrogateescape"))
+    if size > _MAX_INTERFACE_NAME:
+        raise GobEncodeError(
+            f"interface type name of {size} bytes exceeds the "
+            f"{_MAX_INTERFACE_NAME}-byte limit Go's decoder accepts"
+        )
+    return name
 
 
 def _carried_schema(value: object) -> Schema | None:

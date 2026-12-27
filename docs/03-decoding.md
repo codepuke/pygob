@@ -111,7 +111,7 @@ all rejected rather than wrapped or skipped. Every limit raises
 | Message size | A body of 1 GiB or more is refused. Go's own cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit). | none |
 | Nesting depth | 10,000 levels, and Python's recursion limit, which usually binds first | `max_depth` |
 | Zero-value budget | 1 Mi (1,048,576) struct field slots, plus 64 per byte of message body | `zero_value_budget` |
-| Interface type name | 1,024 bytes, as in Go | none |
+| Interface type name | 1,024 bytes of UTF-8, as in Go; the encoder refuses to write a longer one | none |
 | Type IDs | Go's `int32` range; a stream defines its own types from 64 up, as Go does | none |
 | Counts and lengths | Checked against the bytes present, never allocated ahead | none |
 | Strings | Valid UTF-8 | `string_errors` (see above) |
