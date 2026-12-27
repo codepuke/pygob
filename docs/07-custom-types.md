@@ -203,10 +203,14 @@ print(dec.decode())   # 6ba7b810-9dad-11d1-80b4-00c04fd430c8
 ```
 
 A decode function raises an exception for bytes that are not a valid value,
-which surfaces as `GobDecodeError`. For bytes that are valid but that its Python
-type cannot hold, it raises `pygob.Unrepresentable` instead, and the decoder
-returns the `GobEncoded`. An exception from an encode function surfaces as
-`GobEncodeError`.
+which surfaces as `GobDecodeError`, naming the type and the struct field, with
+the original as its `__cause__`. That holds for pygob's own exceptions too: a
+codec that decodes a nested gob payload and meets its end raises
+`EndOfStreamError`, which must not end the outer stream, so the reader sees a
+`GobDecodeError` and can go on to the next value. For bytes that are valid but
+that its Python type cannot hold, it raises `pygob.Unrepresentable` instead,
+and the decoder returns the `GobEncoded`. An exception from an encode function
+surfaces as `GobEncodeError`.
 
 A complete both-sides example, bridging a Go `type Celsius float64` whose
 marshaler writes eight big-endian IEEE-754 bytes:

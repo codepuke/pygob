@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from pygob.codecs import Codec
 
 from pygob.codec import BufferReader, _utf8
-from pygob.exceptions import EndOfStreamError, GobDecodeError, GobError
+from pygob.exceptions import EndOfStreamError, GobDecodeError
 from pygob.codecs import Unrepresentable
 from pygob.types import (
     ArrayOf,
@@ -264,7 +264,9 @@ class Decoder:
             decode_fn: A callable ``(bytes) -> Any`` that decodes the marshaled
                 bytes.  If it raises :class:`~pygob.codecs.Unrepresentable`,
                 the decoder returns the ``GobEncoded`` instead; any other
-                exception it raises surfaces as ``GobDecodeError``.
+                exception it raises, pygob's own included, surfaces as
+                ``GobDecodeError`` naming the type and the field, with the
+                exception as its ``__cause__``.
             marshaler_type: The Go interface that wrote the bytes: ``"gob"``
                 (GobEncoder, the default), ``"binary"`` (BinaryMarshaler) or
                 ``"text"`` (TextMarshaler), as for ``Encoder.register_codec``.
@@ -286,10 +288,12 @@ class Decoder:
             return decode_fn(data)
         except Unrepresentable:
             return GobEncoded(type_name, data, kind)
-        except GobError:
-            raise
         except Exception as exc:
-            raise GobDecodeError(f"codec for {type_name!r} rejected its data: {exc}") from exc
+            # pygob's own errors too: an EndOfStreamError from a codec that
+            # decodes a nested payload must not end the caller's stream.
+            raise _CodecFailure(
+                f"codec for {type_name!r} rejected its data: {type(exc).__name__}: {exc}"
+            ) from exc
 
     # -----------------------------------------------------------------------
     # Message framing
@@ -478,6 +482,8 @@ class Decoder:
         try:
             type_id = self._decode_type_sequence(self._cur, in_interface=False)
             return self._decode_value(type_id, self._cur)
+        except _CodecFailure as exc:  # a top-level marshaler value: no field to name
+            raise GobDecodeError(str(exc)) from exc.__cause__
         except RecursionError:
             raise GobDecodeError(
                 "value nests deeper than Python's recursion limit "
@@ -580,18 +586,24 @@ class Decoder:
         field_num = -1
         # Like encoding/gob, take the end of the message as the end of the
         # struct; every encoder writes the 0 terminator anyway.
-        while cur.remaining():
-            delta = cur.read_uint()
-            if delta == 0:
-                break
-            field_num += delta
-            if field_num >= len(fields):
-                raise GobDecodeError(
-                    f"field index {field_num} out of range for struct "
-                    f"{struct_t.common.name!r} ({len(fields)} fields)"
-                )
-            field = fields[field_num]
-            values[field.name] = self._decode_typed(field.id, cur)
+        try:
+            while cur.remaining():
+                delta = cur.read_uint()
+                if delta == 0:
+                    break
+                field_num += delta
+                if field_num >= len(fields):
+                    raise GobDecodeError(
+                        f"field index {field_num} out of range for struct "
+                        f"{struct_t.common.name!r} ({len(fields)} fields)"
+                    )
+                field = fields[field_num]
+                values[field.name] = self._decode_typed(field.id, cur)
+        except _CodecFailure as exc:
+            # Name the field, once: the error is a plain GobDecodeError now.
+            raise GobDecodeError(
+                f"struct {struct_t.common.name!r} field {fields[field_num].name!r}: {exc}"
+            ) from exc.__cause__
         schema = self._struct_schema(type_id, struct_t)
         if self._in_key:
             return FrozenGobStruct._of(struct_t.common.name, schema, values)
@@ -857,6 +869,14 @@ class Decoder:
         assert self._building is not None
         self._descriptors[type_id] = desc
         self._building.append(type_id)
+
+
+class _CodecFailure(GobDecodeError):
+    """A codec's exception, on its way to the struct field it was decoding.
+
+    The nearest struct names the field and raises a plain ``GobDecodeError``
+    in its place, with the codec's exception as the cause.
+    """
 
 
 def _marshaler_kind(wt: WireType) -> str:

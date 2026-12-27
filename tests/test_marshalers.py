@@ -363,3 +363,66 @@ def test_unnamed_marshaler_value_stays_gob_encoded():
     assert when == datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
     assert int(when.timestamp()) == spec["unix"]
     assert pygob.decode(pygob.encode(event), codecs=DEFAULT_CODECS) == event
+
+
+# ---------------------------------------------------------------------------
+# Errors from a codec never end the stream
+# ---------------------------------------------------------------------------
+
+ENV = Schema("Env", Seq=GOB_INT, P=Marshaler("Blob", "gob"))
+
+
+def _envelopes(*payloads: bytes) -> bytes:
+    buf = io.BytesIO()
+    enc = Encoder(buf)
+    for seq, payload in enumerate(payloads, 1):
+        enc.encode({"Seq": seq, "P": GobEncoded("Blob", payload, "gob")}, schema=ENV)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("raised", [
+    EndOfStreamError("end of gob stream"),
+    GobDecodeError("bad"),
+    GobEncodeError("bad"),
+    ValueError("bad"),
+    KeyError("bad"),
+], ids=lambda e: type(e).__name__)
+def test_codec_error_is_a_decode_error(raised):
+    """Whatever a codec raises, pygob's own errors included, is a
+    GobDecodeError naming the type and the field, with the original as its
+    cause. An EndOfStreamError from a codec (one that decodes a nested gob
+    payload, say) used to pass through and end the reader's loop early."""
+    def codec(data: bytes):
+        if not data:
+            raise raised
+        return pygob.decode(data)
+
+    dec = Decoder(io.BytesIO(_envelopes(pygob.encode(1), b"", pygob.encode(3))))
+    dec.register_codec("Blob", codec)
+    assert dec.decode().P == 1
+    with pytest.raises(GobDecodeError) as info:
+        dec.decode()
+    assert type(info.value) is GobDecodeError
+    assert str(info.value).startswith("struct 'Env' field 'P': codec for 'Blob' rejected its data: ")
+    assert info.value.__cause__ is raised
+    assert dec.decode().P == 3   # the error was inside one well-framed value
+    with pytest.raises(EndOfStreamError):
+        dec.decode()
+
+
+def test_codec_error_at_the_top_level():
+    data = pygob.encode(GobEncoded("Blob", b"", "gob"))
+    def codec(data: bytes):
+        raise EndOfStreamError("end of gob stream")
+    with pytest.raises(GobDecodeError, match="^codec for 'Blob' rejected its data") as info:
+        pygob.decode(data, codecs={"Blob": pygob.Codec(decode=codec, encode=bytes)})
+    assert type(info.value) is GobDecodeError
+
+
+def test_unrepresentable_is_not_an_error():
+    def codec(data: bytes):
+        raise Unrepresentable("too big")
+    data = _envelopes(b"\x01")
+    dec = Decoder(io.BytesIO(data))
+    dec.register_codec("Blob", codec)
+    assert dec.decode().P == GobEncoded("Blob", b"\x01", "gob")
