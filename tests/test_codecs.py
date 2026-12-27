@@ -300,3 +300,53 @@ def test_timedelta_to_duration_roundtrip():
     ns = timedelta_to_duration(td)
     result = duration_to_timedelta(ns)
     assert result == td
+
+
+@pytest.mark.parametrize("td,ns", [
+    (timedelta(seconds=1, microseconds=1), 1_000_001_000),
+    (timedelta(microseconds=-1), -1000),
+    (timedelta(days=-1, microseconds=999_999), -86_399_000_001_000),
+    (timedelta(microseconds=9_223_372_036_854_775), 9_223_372_036_854_775_000),
+    (timedelta(microseconds=-9_223_372_036_854_775), -9_223_372_036_854_775_000),
+])
+def test_timedelta_to_duration_is_exact(td: timedelta, ns: int):
+    """Integer arithmetic, no float: 1 s + 1 µs is exactly 1,000,001,000 ns
+    (it was 1,000,000,999), out to the edges of Go's range."""
+    assert timedelta_to_duration(td) == ns
+    assert duration_to_timedelta(ns) == td
+
+
+def test_every_small_timedelta_round_trips():
+    """None of 14,300 timedeltas under 100 s changes on the way through Go's
+    nanoseconds and back (470 did through a float)."""
+    for i in range(14_300):
+        td = timedelta(microseconds=i * 6_993_007 + i % 7)
+        assert duration_to_timedelta(timedelta_to_duration(td)) == td
+
+
+@pytest.mark.parametrize("ns,td", [
+    (-1500, timedelta(microseconds=-1)),
+    (-999, timedelta(0)),
+    (1999, timedelta(microseconds=1)),
+    (-(2**63), timedelta(microseconds=-9_223_372_036_854_775)),
+])
+def test_duration_to_timedelta_truncates_toward_zero(ns: int, td: timedelta):
+    """As Go's Duration.Truncate(time.Microsecond): -1500 ns is -1 µs, not -2."""
+    assert duration_to_timedelta(ns) == td
+
+
+@pytest.mark.parametrize("td", [timedelta(days=200_000), timedelta(days=-200_000), timedelta.max])
+def test_timedelta_beyond_go_range_is_refused(td: timedelta):
+    """time.Duration is an int64 of nanoseconds, about 292 years each way."""
+    with pytest.raises(pygob.GobEncodeError, match="outside time.Duration's range of about ±292 years"):
+        timedelta_to_duration(td)
+    schema = pygob.Schema("EventDuration", Name=pygob.GOB_STRING, Timeout=pygob.GOB_DURATION)
+    with pytest.raises(pygob.GobEncodeError, match=r"^EventDuration.Timeout: .*±292 years"):
+        pygob.encode({"Timeout": td}, schema=schema)
+
+
+def test_exact_duration_reaches_go(go_verify):
+    schema = pygob.Schema("EventDuration", Name=pygob.GOB_STRING, Timeout=pygob.GOB_DURATION)
+    data = pygob.encode({"Name": "x", "Timeout": timedelta(seconds=1, microseconds=1)}, schema=schema)
+    result = go_verify("struct_duration", data)
+    assert result == {"ok": True, "value": {"Name": "x", "Timeout": 1_000_001_000}}

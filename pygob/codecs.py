@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from pygob.exceptions import GobEncodeError
+
 
 @dataclass
 class Codec:
@@ -227,28 +229,48 @@ DEFAULT_CODECS: dict[str, Codec] = {
 # time.Duration helpers  (Duration is int64 nanoseconds: no marshaler, so no codec)
 # ---------------------------------------------------------------------------
 
+#: The range of Go's time.Duration, an int64 count of nanoseconds.
+_DURATION_MIN = -(1 << 63)
+_DURATION_MAX = (1 << 63) - 1
+
+
 def duration_to_timedelta(ns: int) -> timedelta:
     """Convert a Go time.Duration (int64 nanoseconds) to datetime.timedelta.
 
-    Note: Python timedelta has microsecond precision; sub-microsecond
-    nanoseconds are truncated.
+    Python's timedelta holds microseconds, so the nanoseconds below a
+    microsecond are dropped, truncating toward zero as Go's
+    ``Duration.Truncate(time.Microsecond)`` does: -1,500 ns is -1 µs.
 
     Args:
         ns: Duration in nanoseconds as decoded from a gob int field.
 
     Returns:
-        A datetime.timedelta representing the same duration.
+        A datetime.timedelta representing the same duration, to the
+        microsecond.
     """
-    return timedelta(microseconds=ns // 1000)
+    micros = abs(ns) // 1000
+    return timedelta(microseconds=micros if ns >= 0 else -micros)
 
 
 def timedelta_to_duration(td: timedelta) -> int:
     """Convert a datetime.timedelta to a Go time.Duration (int64 nanoseconds).
+
+    The conversion is exact: integer arithmetic, no float.
 
     Args:
         td: A datetime.timedelta.
 
     Returns:
         The duration in nanoseconds, suitable for encoding as a gob int.
+
+    Raises:
+        GobEncodeError: if *td* is beyond time.Duration's range, about 292
+            years either way.
     """
-    return int(td.total_seconds() * 1_000_000_000)
+    ns = ((td.days * 86400 + td.seconds) * 1_000_000 + td.microseconds) * 1000
+    if not _DURATION_MIN <= ns <= _DURATION_MAX:
+        raise GobEncodeError(
+            f"{td!r} is outside time.Duration's range of about ±292 years "
+            f"({_DURATION_MIN} to {_DURATION_MAX} nanoseconds)"
+        )
+    return ns

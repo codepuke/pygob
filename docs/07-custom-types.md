@@ -316,3 +316,11 @@ from pygob.codecs import duration_to_timedelta, timedelta_to_duration
 td = duration_to_timedelta(5_000_000_000)         # timedelta(seconds=5)
 ns = timedelta_to_duration(timedelta(minutes=1))  # 60_000_000_000
 ```
+
+`timedelta_to_duration`, which `GOB_DURATION` uses, is exact: integer
+arithmetic, so `timedelta(seconds=1, microseconds=1)` is 1,000,001,000 ns. A
+`timedelta` beyond `time.Duration`'s range, an `int64` of nanoseconds or about
+292 years either way, raises `GobEncodeError`. The way back,
+`duration_to_timedelta`, keeps microseconds, the most a `timedelta` holds, and
+drops the nanoseconds below one, truncating toward zero as Go's
+`Duration.Truncate(time.Microsecond)` does: -1,500 ns is -1 µs.

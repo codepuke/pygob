@@ -538,6 +538,8 @@ td = duration_to_timedelta(5_000_000_000)        # 5s → timedelta(seconds=5)
 ns = timedelta_to_duration(timedelta(minutes=1)) # → 60_000_000_000
 ```
 
+The conversion to nanoseconds is exact, and a `timedelta` beyond `time.Duration`'s range (about 292 years either way) raises `GobEncodeError`. A `timedelta` holds microseconds, so the way back drops the nanoseconds below one, truncating toward zero as Go's `Duration.Truncate` does: -1,500 ns is -1 µs.
+
 ## Go–Python interchange examples
 
 These examples are validated by the project's cross-validation test suite (`tests/test_go_verify.py`), which encodes values in Python and decodes them with a live Go program.
