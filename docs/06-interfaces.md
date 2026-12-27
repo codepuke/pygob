@@ -172,18 +172,25 @@ A value in an interface that is neither a `GobInterface` nor a struct raises
 ## Nil interfaces
 
 A nil interface decodes as `None`, and `None` encodes as a nil interface,
-wherever an interface appears: a struct field, a slice element, or a map key.
-Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`. To encode
-such a map, wrap the keys that are not nil, and pass `key_type=GOB_INTERFACE`,
-since `None` alone does not say what the key type is:
+wherever an interface appears: a struct field, a slice element, a map key or
+value, and the top level. Go's `map[any]int{nil: 1, "a": 2}` decodes to
+`{None: 1, 'a': 2}`. To encode such a map, wrap the keys that are not nil. A
+`None` can only be a nil interface, so a top-level list whose elements, or a
+dict whose keys or values, include a `None` or a `GobInterface` is a
+collection of interfaces, whichever comes first; a value that decoded with
+`wrap_interfaces=True`, such as Go's `[]any{nil, 1}`, re-encodes as it came:
 
 ```python
 import pygob
-from pygob import GobInterface, GOB_INTERFACE, GOB_STRING
+from pygob import GobInterface, GOB_STRING
 
-data = pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2}, key_type=GOB_INTERFACE)
+data = pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2})
 print(pygob.decode(data))   # {None: 1, 'a': 2}
 ```
+
+A bare value among them, such as the `1` in `[None, 1]`, still needs its Go
+type's name, and raises `GobEncodeError` until it is wrapped. Pass
+`key_type=GOB_INTERFACE` or `elem_type=GOB_INTERFACE` to say so outright.
 
 ## Top-level interface values
 
@@ -192,7 +199,8 @@ value: the type name travels with it, and the reader decodes it with
 `var x any; dec.Decode(&x)`. It decodes to the value it holds, or, with
 `wrap_interfaces=True`, to a `GobInterface`, which is the only way a struct
 from one goes back as an interface value rather than as a plain struct. Encode
-a `GobInterface` at the top level to write one:
+a `GobInterface` at the top level to write one, or `None` for a nil one, which
+Go's `Encode(&x)` writes for a nil `x` (`03 10 00 00`):
 
 ```python
 import pygob
@@ -200,6 +208,7 @@ from pygob import GobInterface, GOB_INT
 
 data = pygob.encode(GobInterface("int", GOB_INT, 42))
 print(pygob.decode(data))   # 42
+print(pygob.encode(None).hex())   # 03100000
 ```
 
 ## `@gobstruct` classes in interfaces

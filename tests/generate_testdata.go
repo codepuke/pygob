@@ -777,6 +777,22 @@ func main() {
 	write(dir, "struct_empty_collections", mapsBuf.Bytes(),
 		J{"type": "custom", "checked_by": "tests/test_omitted_fields.py", "value": mapsView(maps)})
 
+	// --- Nil interfaces where re-encoding must infer an interface type:
+	// first in a top-level []any, a map value, and a top-level nil any ---
+	const nilTests = "tests/test_interfaces.py"
+	genTypedStream(dir, "top_any_slice_nil_first", nilTests, []interface{}{nil, 1, "a"})
+	nilValue := map[string]interface{}{"a": nil, "b": 1}
+	var nilValueOut map[string]interface{}
+	must(gob.NewDecoder(bytes.NewReader(sortedMapStream(nilValue))).Decode(&nilValueOut))
+	genMap(dir, "top_any_map_nil_value", nilValue, J{
+		"type": "custom", "checked_by": nilTests,
+		"values": []interface{}{typedTree(reflect.ValueOf(&nilValueOut).Elem())},
+	})
+	var nilAny interface{}
+	gen(dir, "top_nil_interface",
+		func(e *gob.Encoder) { must(e.Encode(&nilAny)) },
+		J{"type": "custom", "checked_by": nilTests, "values": []interface{}{nil}})
+
 	fmt.Println("Done generating test data.")
 }
 

@@ -614,6 +614,10 @@ func run(testName string, data []byte) {
 	case "any_slice_stream":
 		decodeStreamWith[[]interface{}](data, typedTree)
 
+	// Every map[string]any in the stream, rendered by typedTree.
+	case "map_string_any_stream":
+		decodeStreamWith[map[string]interface{}](data, typedTree)
+
 	// --- Multi-message stream ---
 	// Two Point values encoded with a shared Encoder (type def sent once).
 	case "multi_message":

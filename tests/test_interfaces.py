@@ -225,10 +225,57 @@ def test_nil_interface_key_to_go(go_verify, value: dict, key_type):
     assert result["value"] == load_testdata("map_nil_interface_key")[1]["value"]
 
 
-def test_nil_key_needs_key_type():
-    """With None first, the key type cannot be inferred, and the error says so."""
-    with pytest.raises(GobEncodeError, match="key_type="):
-        pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2})
+def test_nil_key_makes_an_interface_key():
+    """A None key can only be a nil interface, so the keys are interfaces,
+    whichever comes first; a bare value among them still needs its name."""
+    data = pygob.encode({None: 1, GobInterface("string", GOB_STRING, "a"): 2})
+    assert pygob.decode(data) == {None: 1, "a": 2}
+    with pytest.raises(GobEncodeError, match=r"^\(key 'a'\): interface value must be a GobInterface"):
+        pygob.encode({None: 1, "a": 2})
+
+
+# ---------------------------------------------------------------------------
+# Nil interfaces at the top level, and first in a collection
+# ---------------------------------------------------------------------------
+
+
+def test_top_level_nil_interface():
+    """encode(None) writes Go's Encode(&x) with x a nil any: 03 10 00 00."""
+    from tests.conftest import load_testdata
+
+    data, _ = load_testdata("top_nil_interface")
+    assert data == bytes.fromhex("03100000")
+    assert pygob.encode(None) == data
+    assert pygob.decode(data) is None
+
+
+@pytest.mark.parametrize("fixture,case", [
+    ("top_any_slice_nil_first", "any_slice_stream"),
+    ("top_any_map_nil_value", "map_string_any_stream"),
+    ("top_nil_interface", "any_stream"),
+    ("map_nil_interface_key", "map_any_int"),
+])
+def test_reencode_nil_interfaces(go_verify, fixture, case):
+    """Go's []any{nil, 1, "a"}, map[string]any{"a": nil, "b": 1}, a top-level
+    nil any and map[any]int{nil: 1, "a": 2}, decoded with wrap_interfaces,
+    re-encode with no types given: a None element, key or value makes that
+    position an interface."""
+    from tests.conftest import load_testdata
+
+    data, spec = load_testdata(fixture)
+    again = pygob.encode(pygob.decode(data, wrap_interfaces=True))
+    result = go_verify(case, again)
+    assert result["ok"] is True, result.get("error")
+    expected = spec["value"] if fixture == "map_nil_interface_key" else spec["values"]
+    assert result["value"] == expected
+
+
+def test_none_first_makes_an_interface_slice():
+    assert pygob.decode(pygob.encode([None, GobInterface("int", GOB_INT, 1)])) == [None, 1]
+    assert pygob.decode(pygob.encode([None])) == [None]
+    assert pygob.decode(pygob.encode({"a": None})) == {"a": None}
+    with pytest.raises(GobEncodeError, match=r"^\[1\]: interface value must be a GobInterface.*GobInterface\('int', GOB_INT, 42\)"):
+        pygob.encode([None, 1])
 
 
 # ---------------------------------------------------------------------------

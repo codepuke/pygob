@@ -337,7 +337,7 @@ enc.encode(GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1}))
 
 Go registers the basic types and slices of them itself, but not maps or other composites, so the Go reader must register those: `gob.Register(map[string]int{})`.
 
-A nil interface decodes as `None`, and `None` encodes as one, in a field, an element or a map key: Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`, and encodes back from `{None: 1, GobInterface("string", GOB_STRING, "a"): 2}` with `key_type=GOB_INTERFACE`.
+A nil interface decodes as `None`, and `None` encodes as one, in a field, an element, a map key or value, and at the top level (`encode(None)` writes what Go's `Encode(&x)` does for a nil `x`): Go's `map[any]int{nil: 1, "a": 2}` decodes to `{None: 1, 'a': 2}`, and encodes back from `{None: 1, GobInterface("string", GOB_STRING, "a"): 2}`. A top-level collection holding a `None` or a `GobInterface` is a collection of interfaces, so Go's `[]any{nil, 1}` decoded with `wrap_interfaces=True` re-encodes as it came.
 
 To keep every Go name, decode with `wrap_interfaces=True` (on `Decoder` or `decode()`): every interface value that is not nil, at any depth and at the top level, then decodes to a `GobInterface` holding the name the stream sent, its concrete type's descriptor and the value, and re-encodes as it came, under the same name:
 

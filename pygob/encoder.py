@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import reprlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 if TYPE_CHECKING:
@@ -435,7 +435,11 @@ class Encoder:
           *key_type* / *elem_type* (both required for empty dicts).
         * ``GobStruct`` or ``@gobstruct`` dataclass — struct encoding.
         * ``GobInterface`` — a top-level interface value (type ID 8), as Go's
-          ``Encode(&x)`` with ``x`` of type ``any`` writes one.
+          ``Encode(&x)`` with ``x`` of type ``any`` writes one, and ``None``
+          a nil one.
+
+        A list's elements, or a dict's keys or values, are interfaces if any
+        of them is ``None`` or a ``GobInterface``, as in a decoded ``[]any``.
 
         Every value is checked against the kind of its slot: a Go ``bool``
         takes only a ``bool``, an ``int`` or ``uint`` an ``int`` (not a
@@ -481,6 +485,12 @@ class Encoder:
             self._emit_value(type_id, self._encode_struct_payload(value, schema))
             return
 
+        if value is None:
+            # A top-level nil interface, as Go's Encode(&x) with x a nil any
+            # writes it: interface type ID, singleton marker, empty name.
+            self._emit_value(INTERFACE, b"\x00\x00")
+            return
+
         if isinstance(value, GobEncoded):
             self.encode_gob_encoded(value, value.type_name)
             return
@@ -522,12 +532,11 @@ class Encoder:
             self._put_list(value, resolved_elem, payload)
             self._emit_value(type_id, payload)
         elif isinstance(value, Mapping):
-            first_key = next(iter(value), None)
             resolved_key = key_type if key_type is not None else (
-                self._infer_field_desc(first_key) if value else None
+                self._infer_position(value.keys()) if value else None
             )
             resolved_elem_d = elem_type if elem_type is not None else (
-                self._infer_field_desc(value[first_key]) if value else None
+                self._infer_position(value.values()) if value else None
             )
             if resolved_key is None or resolved_elem_d is None:
                 raise GobEncodeError(
@@ -940,7 +949,23 @@ class Encoder:
                 f"cannot encode empty {label} without elem_type; "
                 "pass elem_type=GOB_INT etc."
             )
-        return self._infer_field_desc(value[0])
+        return self._infer_position(value)
+
+    def _infer_position(self, items: Iterable[Any]) -> FieldType:
+        """Infer the type of a top-level collection's elements, keys or values.
+
+        A ``None`` can only be a nil interface, and a ``GobInterface`` is an
+        interface value, so if any item is one, every item is in an
+        interface, as a decoded ``[]any`` or ``map[any]T`` holds them.
+        Otherwise the first item says what they all are.
+        """
+        first: Any = _MISSING
+        for item in items:
+            if item is None or isinstance(item, GobInterface):
+                return INTERFACE
+            if first is _MISSING:
+                first = item
+        return self._infer_field_desc(first)
 
     def _emit_slice_type_definition(self, elem_type_id: int) -> int:
         """Ensure a SliceWireType definition is emitted and return its type ID.

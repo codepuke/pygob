@@ -1,0 +1,13 @@
+{
+  "checked_by": "tests/test_interfaces.py",
+  "type": "custom",
+  "values": [
+    {
+      "a": null,
+      "b": {
+        "$T": "int",
+        "v": 1
+      }
+    }
+  ]
+}
