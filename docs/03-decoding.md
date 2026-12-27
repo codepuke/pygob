@@ -109,7 +109,7 @@ all rejected rather than wrapped or skipped. Every limit raises
 | Limit | pygob | Option |
 |---|---|---|
 | Message size | A body of 1 GiB or more is refused. Go's own cap is 8 GiB on 64-bit platforms (1 GiB on 32-bit). | none |
-| Nesting depth | 10,000 levels, and Python's recursion limit, which usually binds first | `max_depth` |
+| Nesting depth | 10,000 levels, and Python's recursion limit, which usually binds first; the encoder enforces the same limit, counted the same way | `max_depth` |
 | Zero-value budget | 1 Mi (1,048,576) struct field slots, plus 64 per byte of message body | `zero_value_budget` |
 | Interface type name | 1,024 bytes of UTF-8, as in Go; the encoder refuses to write a longer one | none |
 | Type IDs | Go's `int32` range; a stream defines its own types from 64 up, as Go does | none |
@@ -138,6 +138,11 @@ default) usually binds first: each level costs two or three frames, so at the
 default limit decoding stops roughly 400 to 500 levels down. That too surfaces
 as `GobDecodeError`, never as `RecursionError`. To decode legitimately deeper
 data, raise both limits.
+
+`Encoder` and `encode()` take `max_depth` too, with the same default, and
+count the same way, so a value that encodes at a given depth decodes with the
+same `max_depth`, and one too deep to decode is refused before it is written
+(see [Nesting depth](02-encoding.md#nesting-depth)).
 
 ### The zero-value budget
 

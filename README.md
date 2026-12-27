@@ -674,7 +674,7 @@ GobError (base)
 |---|---|
 | `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values that overdraw the zero-value budget (see [Limits](docs/03-decoding.md#limits)), a codec that rejects its bytes |
 | `EndOfStreamError` | `decode()` called after the last value of a cleanly ended stream |
-| `GobEncodeError` | A value of a type pygob cannot encode or cannot infer, a value that does not match its schema or slot (a `bool` for an `int`, an integer outside 64 bits, a key its struct schema lacks), a marshaler value with no codec, a value in an interface with no Go type name, an exception from a converter or codec |
+| `GobEncodeError` | A value of a type pygob cannot encode or cannot infer, a value that does not match its schema or slot (a `bool` for an `int`, an integer outside 64 bits, a key its struct schema lacks), a marshaler value with no codec, a value in an interface with no Go type name or a name over 1,024 bytes, a value nested deeper than `max_depth` (10,000, as the decoder counts) or Python's recursion limit, an exception from a converter or codec |
 
 ---
 

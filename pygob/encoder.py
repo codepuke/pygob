@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import reprlib
+import sys
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
@@ -18,6 +19,7 @@ from pygob.codec import (
     encode_string,
     encode_uint,
 )
+from pygob.decoder import DEFAULT_MAX_DEPTH
 from pygob.exceptions import GobEncodeError
 from pygob.types import (
     ArrayOf,
@@ -58,6 +60,13 @@ class Encoder:
         # With built-in codecs for common Go types (time.Time, UUID):
         import pygob
         enc = pygob.Encoder(buf, codecs=pygob.DEFAULT_CODECS)
+
+    *max_depth* bounds how deeply values may nest, as ``Decoder``'s does,
+    and counts the same way: each struct, slice, array, map and interface
+    value is a level.  So a value that encodes at a depth decodes with the
+    same ``max_depth``, and the default is the decoder's, 10,000.  A deeper
+    value raises ``GobEncodeError``, as does one deeper than Python's
+    recursion limit allows, which binds first at the defaults.
     """
 
     def __init__(
@@ -65,8 +74,13 @@ class Encoder:
         stream: BinaryIO,
         *,
         codecs: "dict[str, Codec] | None" = None,
+        max_depth: int = DEFAULT_MAX_DEPTH,
     ) -> None:
         self._stream = stream
+        # How deeply values may nest, counted as the decoder counts (see
+        # _deeper), and how deep the value being encoded is now.
+        self._max_depth = max_depth
+        self._depth = 0
         # Struct schemas are identified by the definition they produce (see
         # _representative): each schema object maps to one representative,
         # which _schema_registry keys by identity.  The schemas are held
@@ -170,13 +184,17 @@ class Encoder:
             GobEncodeError: if *value* is not a ``GobEncoded`` and no codec
                 is registered for *type_name*, or the codec fails.
         """
-        if isinstance(value, GobEncoded):
-            desc = Marshaler(type_name, value.kind)
-            data = value.data
-        else:
-            desc = Marshaler(type_name, self._marshaler_type_registry.get(type_name, "gob"))
-            data = self._marshal(value, desc)
-        type_id = self._define(desc)
+        try:
+            if isinstance(value, GobEncoded):
+                desc = Marshaler(type_name, value.kind)
+                data = value.data
+            else:
+                desc = Marshaler(type_name, self._marshaler_type_registry.get(type_name, "gob"))
+                data = self._marshal(value, desc)
+            type_id = self._define(desc)
+        except GobEncodeError as exc:
+            _finish(exc)
+            raise
         self._emit_value(type_id, b"\x00" + encode_bytes(data))
 
     def _marshal(self, value: Any, desc: Marshaler) -> bytes:
@@ -463,11 +481,17 @@ class Encoder:
             GobEncodeError: if *value* is not a supported type, does not fit
                 its schema or slot, or a collection type cannot be inferred.
         """
+        self._depth = 0
         try:
             self._encode_top(value, schema, elem_type, key_type, array_length)
         except GobEncodeError as exc:
             _finish(exc)
             raise
+        except RecursionError:
+            raise GobEncodeError(
+                "value nests deeper than Python's recursion limit "
+                f"({sys.getrecursionlimit()}) allows"
+            ) from None
 
     def _encode_top(
         self,
@@ -482,12 +506,14 @@ class Encoder:
             if not isinstance(value, dict):
                 self._check_struct(value, schema)
             type_id = self._emit_type_definition(schema)
+            self._deeper()
             self._emit_value(type_id, self._encode_struct_payload(value, schema))
             return
 
         if value is None:
             # A top-level nil interface, as Go's Encode(&x) with x a nil any
             # writes it: interface type ID, singleton marker, empty name.
+            self._deeper()
             self._emit_value(INTERFACE, b"\x00\x00")
             return
 
@@ -499,6 +525,7 @@ class Encoder:
             # A top-level interface value, as Go's Encode(&x) with x of type
             # any writes it: interface type ID, singleton marker, the value.
             payload = bytearray(b"\x00")
+            self._deeper()
             self._put_interface(value, payload)
             self._emit_value(INTERFACE, payload)
             return
@@ -506,6 +533,7 @@ class Encoder:
         carried = _carried_schema(value)
         if carried is not None:  # a GobStruct, FrozenGobStruct or @gobstruct instance
             type_id = self._emit_type_definition(carried)
+            self._deeper()
             self._emit_value(type_id, self._encode_struct_payload(value, carried))
             return
 
@@ -529,6 +557,7 @@ class Encoder:
             else:
                 type_id = self._emit_slice_type_definition(elem_type_id)
             payload = bytearray(b"\x00")
+            self._deeper()
             self._put_list(value, resolved_elem, payload)
             self._emit_value(type_id, payload)
         elif isinstance(value, Mapping):
@@ -547,6 +576,7 @@ class Encoder:
             elem_type_id_d = self._define(resolved_elem_d)
             type_id = self._emit_map_type_definition(key_type_id, elem_type_id_d)
             payload = bytearray(b"\x00")
+            self._deeper()
             self._put_map(value, resolved_key, resolved_elem_d, payload)
             self._emit_value(type_id, payload)
         else:
@@ -627,10 +657,43 @@ class Encoder:
             put_scalar = _SCALAR_WRITERS.get(field_desc)
             if put_scalar is not None:
                 put_scalar(value, out)
-            elif field_desc == INTERFACE:
-                self._put_interface(value, out)
-            else:
-                raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
+                return
+        elif isinstance(field_desc, Marshaler):
+            out += encode_bytes(self._marshal(value, field_desc))
+            return
+        elif isinstance(field_desc, SemanticType):
+            try:
+                wire_value = field_desc.encode(value)
+            except GobEncodeError:
+                raise
+            except Exception as exc:
+                raise GobEncodeError(
+                    f"SemanticType encode failed for value {_short(value)}: {exc}"
+                ) from exc
+            self._put(wire_value, field_desc.wire_type, out)
+            return
+        # A struct, slice, array, map or interface: one level deeper.
+        self._deeper()
+        try:
+            self._put_composite(value, field_desc, out)
+        finally:
+            self._depth -= 1
+
+    def _deeper(self) -> None:
+        """Count one more level of nesting, or raise if that is past ``max_depth``.
+
+        Each struct, slice, array, map and interface value is a level, nil
+        and empty ones included, and a scalar or marshaler value is none, as
+        the decoder counts them.
+        """
+        if self._depth >= self._max_depth:
+            raise GobEncodeError(f"value nests deeper than max_depth ({self._max_depth})")
+        self._depth += 1
+
+    def _put_composite(self, value: Any, field_desc: FieldType, out: bytearray) -> None:
+        """Append a struct, slice, array, map or interface value to *out* (see :meth:`_put`)."""
+        if type(field_desc) is int and field_desc == INTERFACE:
+            self._put_interface(value, out)
             return
         if isinstance(field_desc, Schema):
             if not isinstance(value, dict):
@@ -656,20 +719,6 @@ class Encoder:
             if not isinstance(value, Mapping):
                 raise _wrong("map", "a mapping such as a dict", value)
             self._put_map(value, field_desc.key_type, field_desc.val_type, out)
-            return
-        if isinstance(field_desc, Marshaler):
-            out += encode_bytes(self._marshal(value, field_desc))
-            return
-        if isinstance(field_desc, SemanticType):
-            try:
-                wire_value = field_desc.encode(value)
-            except GobEncodeError:
-                raise
-            except Exception as exc:
-                raise GobEncodeError(
-                    f"SemanticType encode failed for value {_short(value)}: {exc}"
-                ) from exc
-            self._put(wire_value, field_desc.wire_type, out)
             return
         raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
 
@@ -859,7 +908,11 @@ class Encoder:
             name = _interface_name(go_name)
             concrete_type_id = self._emit_type_definition(schema)
             try:
-                self._put_struct(value, schema, body)
+                self._deeper()  # the struct inside the interface
+                try:
+                    self._put_struct(value, schema, body)
+                finally:
+                    self._depth -= 1
             except GobEncodeError as exc:
                 _locate(exc, ("iface", go_name))
                 raise

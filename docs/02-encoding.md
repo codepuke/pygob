@@ -224,6 +224,32 @@ descriptor object, so two separately built descriptors of one Go type, say two
 whose type reaches `A` through both. (Struct schemas have no such limit: two
 equal schemas share one ID, however they were built.)
 
+## Nesting depth
+
+`Encoder` and `encode()` refuse a value that nests deeper than `max_depth`
+levels, 10,000 by default, the decoder's limit. Each struct, slice, array, map
+and interface value is a level, as the decoder counts them, so a value that
+encodes with a given `max_depth` decodes with it, and one that would not decode
+is not written:
+
+```python
+import pygob
+from pygob import GobEncodeError, SliceOf
+
+S: SliceOf = SliceOf(lambda: S)   # Go: type S []S
+try:
+    pygob.encode([[[]]], elem_type=S, max_depth=2)
+except GobEncodeError as e:
+    print(e)   # [0][0]: value nests deeper than max_depth (2)
+```
+
+Python's recursion limit binds first at the defaults: each level costs the
+encoder about three stack frames, so at the default limit of 1,000 frames it
+stops roughly 300 levels down (an interface holding a struct is two levels).
+That too is a `GobEncodeError`, never a `RecursionError`, and the encoder can
+still be used afterwards. Go encodes a 2,000-node linked list without trouble,
+so to encode one that deep, raise `sys.setrecursionlimit` as well.
+
 ## Zero-valued fields are omitted
 
 Gob transmits struct fields as delta-encoded (field number, value) pairs, and

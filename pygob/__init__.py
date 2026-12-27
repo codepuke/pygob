@@ -90,6 +90,7 @@ def encode(
     key_type: FieldType | None = None,
     array_length: int | None = None,
     codecs: dict[str, Codec] | None = None,
+    max_depth: int = DEFAULT_MAX_DEPTH,
 ) -> bytes:
     """Encode *value* to gob bytes.
 
@@ -111,12 +112,19 @@ def encode(
             this length rather than a slice.
         codecs: Optional ``dict[str, Codec]`` of built-in or custom codecs
             to install on the encoder (e.g. ``pygob.DEFAULT_CODECS``).
+        max_depth: How deeply the value may nest (10,000 by default, the
+            decoder's limit, counted as the decoder counts).  See
+            :class:`Encoder`.
 
     Returns:
         The encoded gob bytes (including all necessary type definitions).
+
+    Raises:
+        GobEncodeError: if *value* cannot be encoded: see
+            :meth:`Encoder.encode`.
     """
     buf = BytesIO()
-    enc = Encoder(buf, codecs=codecs)
+    enc = Encoder(buf, codecs=codecs, max_depth=max_depth)
     enc.encode(value, schema=schema, elem_type=elem_type, key_type=key_type,
                array_length=array_length)
     return buf.getvalue()
