@@ -337,6 +337,65 @@ def _desc_eq(a: object, b: object, assumed: set[tuple[int, int]]) -> bool:
     )
 
 
+def _wire_form(desc: object) -> object:
+    """Return *desc* as the wire sees it: a ``SemanticType`` is its primitive."""
+    while isinstance(desc, SemanticType):
+        desc = desc.wire_type
+    return desc
+
+
+def _same_wire_type(a: object, b: object, assumed: set[tuple[int, int]]) -> bool:
+    """Whether field type descriptors *a* and *b* produce the same wire type.
+
+    This is how the encoder decides that two struct schemas are one type ID.
+    Two structs are the same type when their definitions are identical: the
+    same name (empty included), the same field names in the same order, and
+    field types that are the same by this rule.  Primitives compare by type
+    ID, a ``SemanticType`` by its wire type, a ``Marshaler`` by type name and
+    kind, and collections by kind, length and element or key types, each
+    element resolved first if it was given as a callable.  The comparison is
+    co-inductive: a pair already under comparison counts as equal, so it ends
+    for types that contain themselves.  Unlike ``==`` on a ``Schema``, field
+    order counts, as it does in Go.
+    """
+    a, b = _wire_form(a), _wire_form(b)
+    if a is b:
+        return True
+    if type(a) is int or type(b) is int:
+        return type(a) is int and type(b) is int and a == b
+    if isinstance(a, Marshaler) or isinstance(b, Marshaler):
+        return a == b
+    pair = (id(a), id(b))
+    if pair in assumed:
+        return True
+    assumed.add(pair)
+    if isinstance(a, Schema):
+        return (
+            isinstance(b, Schema)
+            and a.name == b.name
+            and len(a.fields) == len(b.fields)
+            and all(
+                na == nb and _same_wire_type(fa, fb, assumed)
+                for (na, fa), (nb, fb) in zip(a.fields.items(), b.fields.items())
+            )
+        )
+    if isinstance(a, SliceOf):
+        return isinstance(b, SliceOf) and _same_wire_type(a.elem_type, b.elem_type, assumed)
+    if isinstance(a, ArrayOf):
+        return (
+            isinstance(b, ArrayOf)
+            and a.length == b.length
+            and _same_wire_type(a.elem_type, b.elem_type, assumed)
+        )
+    if isinstance(a, MapOf):
+        return (
+            isinstance(b, MapOf)
+            and _same_wire_type(a.key_type, b.key_type, assumed)
+            and _same_wire_type(a.val_type, b.val_type, assumed)
+        )
+    return False
+
+
 #: How many levels of collections a descriptor's hash looks into.
 _HASH_DEPTH = 4
 

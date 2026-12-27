@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/codepuke/pygob/tests/samename/a"
+	"github.com/codepuke/pygob/tests/samename/b"
 )
 
 // --- Struct types (must match generate_testdata.go exactly) ---
@@ -192,6 +195,43 @@ type Pong struct {
 	Ping *Ping
 }
 
+// --- Struct types that share a bare name (as in generate_testdata.go) ---
+
+// SameName holds two types named Point, of different shapes.
+type SameName struct {
+	A a.Point
+	B b.Point
+}
+
+// SamePair holds two types named Pair, with the same fields in another order.
+type SamePair struct {
+	A a.Pair
+	B b.Pair
+}
+
+// Box holds an interface.
+type Box struct{ V interface{} }
+
+// SameShape holds two types named Same with one definition.
+type SameShape struct {
+	A a.Same
+	B b.Same
+	M map[a.Same]b.Same
+}
+
+// PointMap reaches Point twice in one field's type, so its key and value
+// must arrive under one type ID: Go refuses a local type that one field
+// reaches through two.
+type PointMap struct {
+	M map[Point]Point
+}
+
+// TwoNodes holds two linked lists.
+type TwoNodes struct {
+	A *Node
+	B *Node
+}
+
 // tree renders a decoded value as JSON-ready data: a struct becomes an object
 // of its fields plus "$type", its type name; an interface or pointer becomes
 // what it holds (null if nil); map keys become strings. It matches tree in
@@ -331,6 +371,11 @@ func decodeStreamWith[T any](data []byte, render func(reflect.Value) interface{}
 // decodeSeq decodes one value into each of ptrs in turn, then expects a
 // clean io.EOF, and writes the values rendered by tree.
 func decodeSeq(data []byte, ptrs ...interface{}) {
+	decodeSeqWith(data, tree, ptrs...)
+}
+
+// decodeSeqWith is decodeSeq with the renderer given.
+func decodeSeqWith(data []byte, render func(reflect.Value) interface{}, ptrs ...interface{}) {
 	dec := gob.NewDecoder(bytes.NewReader(data))
 	values := []interface{}{}
 	for i, p := range ptrs {
@@ -338,7 +383,7 @@ func decodeSeq(data []byte, ptrs ...interface{}) {
 			writeErr(fmt.Sprintf("decode value %d: %v", i, err))
 			return
 		}
-		values = append(values, tree(reflect.ValueOf(p)))
+		values = append(values, render(reflect.ValueOf(p)))
 	}
 	var extra interface{}
 	if err := dec.Decode(&extra); err != io.EOF {
@@ -593,6 +638,29 @@ func run(testName string, data []byte) {
 	case "array_absent_stream":
 		decodeSeq(data, new(PA), new(PA), new(VA))
 
+	// --- Struct types that share a bare name, rendered by typedTree, as
+	// generate_testdata.go renders the fixtures ---
+	case "samename":
+		decodeSeqWith(data, typedTree, new(SameName))
+
+	case "samepair":
+		decodeSeqWith(data, typedTree, new(SamePair))
+
+	case "samename_iface":
+		decodeSeqWith(data, typedTree, new(Box), new(Box))
+
+	case "samename_stream":
+		decodeSeqWith(data, typedTree, new(a.Point), new(b.Point))
+
+	case "sameshape":
+		decodeSeqWith(data, typedTree, new(SameShape), new(Box), new(Box))
+
+	case "point_map":
+		decodeSeq(data, new(PointMap))
+
+	case "two_nodes":
+		decodeSeq(data, new(TwoNodes))
+
 	// A map[string]int with its keys quoted by %q, so keys that are not
 	// valid UTF-8 survive JSON (encoding/json would replace their bytes).
 	case "map_string_int_quoted":
@@ -730,6 +798,11 @@ func main() {
 	gob.Register(S{})
 	gob.Register(M{})
 	gob.Register(A{})
+	// The struct types that share a bare name (as in generate_testdata.go).
+	gob.RegisterName("a.Point", a.Point{})
+	gob.RegisterName("b.Point", b.Point{})
+	gob.RegisterName("a.Same", a.Same{})
+	gob.RegisterName("b.Same", b.Same{})
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: go_verify <test_name>")

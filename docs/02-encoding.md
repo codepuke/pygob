@@ -94,6 +94,39 @@ buf = io.BytesIO()
 Encoder(buf).encode(decoded)        # no schema argument needed
 ```
 
+## Types that share a name
+
+Go names a struct type on the wire by its bare name, so `api.User` and
+`db.User`, or two function-local `Point` types, all travel as `User` or
+`Point`. The encoder gives two struct schemas one type ID exactly when they
+produce the same definition: the same name, the same field names in the same
+order, and the same field types. So schemas of different types never share an
+ID, whatever their names, and a decoded `a.Point` and `b.Point` re-encode as
+the two types they are:
+
+```python
+import io
+from pygob import Decoder, Encoder, Schema, GOB_INT, GOB_STRING
+
+APoint = Schema("Point", X=GOB_INT)        # Go: package a's Point
+BPoint = Schema("Point", Name=GOB_STRING)  # Go: package b's Point
+Pair = Schema("Pair", A=APoint, B=BPoint)
+
+buf = io.BytesIO()
+Encoder(buf).encode({"A": {"X": 7}, "B": {"Name": "seven"}}, schema=Pair)
+buf.seek(0)
+print(Decoder(buf).decode())   # GobStruct('Pair', A=GobStruct('Point', X=7), B=GobStruct('Point', Name='seven'))
+```
+
+The other way round, two schema objects that describe one type, built by a
+helper on each call or decoded next to your own, share one ID, as Go requires
+when one field's type reaches the type twice (a `map[Point]Point`). Field types
+compare by what goes on the wire: `GOB_DURATION` is the `GOB_INT` it is sent
+as, and a collection's element given as a callable is compared by what it
+returns. Go accepts one ID for two types of one definition, such as `a.Point`
+and `b.Point` with the same fields, so this is safe however many packages share
+the name.
+
 ## Recursive types
 
 A type that refers to itself, such as a linked list or a tree, needs a schema
@@ -151,6 +184,13 @@ type ID when the encoder comes back to it while describing its element, as in
 Go, and two descriptors built this way are equal when they describe the same
 type. A collection like these decoded from Go carries such a descriptor already,
 and re-encodes as it is.
+
+Build each such collection once and use that one descriptor wherever the type
+appears. The encoder identifies a collection that contains itself by the
+descriptor object, so two separately built descriptors of one Go type, say two
+`A`s used side by side in one struct, get two type IDs, and Go refuses a field
+whose type reaches `A` through both. (Struct schemas have no such limit: two
+equal schemas share one ID, however they were built.)
 
 ## Zero-valued fields are omitted
 

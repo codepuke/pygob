@@ -477,7 +477,7 @@ def test_encode_struct_payload_interface_field_is_self_contained():
     enc.register("main.Point", point_schema)
     payload = enc._encode_struct_payload({"Value": point}, container_schema)
 
-    point_id = enc._schema_registry["Point"]
+    point_id = enc._registered_id(point_schema)
     point_body = enc._encode_struct_payload(point, point_schema)
     assert payload == (
         encode_uint(1)

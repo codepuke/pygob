@@ -31,6 +31,7 @@ from pygob.types import (
     SliceOf,
     UInt,
     _check_kind,
+    _same_wire_type,
 )
 from pygob.wire import BOOL, BYTES, COMPLEX, FIRST_USER_ID, FLOAT, INT, INTERFACE, STRING, UINT
 
@@ -40,7 +41,8 @@ class Encoder:
 
     Writes a sequence of framed messages to *stream*. Type definitions are
     emitted automatically on first use and cached so they are never written
-    more than once per schema name.
+    more than once per type: two struct schemas are one type when they
+    produce the same definition (see :meth:`register`).
 
     Usage::
 
@@ -64,8 +66,14 @@ class Encoder:
         codecs: "dict[str, Codec] | None" = None,
     ) -> None:
         self._stream = stream
-        # Maps schema name → assigned type ID (for struct deduplication)
-        self._schema_registry: dict[str, int] = {}
+        # Struct schemas are identified by the definition they produce (see
+        # _representative): each schema object maps to one representative,
+        # which _schema_registry keys by identity.  The schemas are held
+        # here, so their id()s stay theirs.
+        self._representatives: dict[int, tuple[Schema, Schema]] = {}
+        self._by_shape: dict[tuple[str, tuple[str, ...]], list[Schema]] = {}
+        # Maps id(representative) → assigned type ID
+        self._schema_registry: dict[int, int] = {}
         # Maps collection key tuple → assigned type ID
         # Keys: ("slice", elem_type_id) or ("map", key_type_id, elem_type_id)
         self._collection_registry: dict[tuple[object, ...], int] = {}
@@ -74,17 +82,14 @@ class Encoder:
         # messages to send, and the registry entries to undo on failure.
         self._pending: list[bytes] | None = None
         self._undo: list[tuple[dict[Any, int], Any]] = []
-        # Struct schemas with an empty name, keyed by identity; held here so
-        # their ids stay unique (see _struct_key).
-        self._anonymous: list[Schema] = []
         # Collection descriptors that contain themselves, keyed by identity
         # (see _collection_desc_type_id); held here so their ids stay unique.
         self._cyclic: list[SliceOf | ArrayOf | MapOf] = []
         # The collection descriptors whose element types are being resolved,
         # by id(), during a walk.
         self._resolving: set[int] = set()
-        # Maps schema.name → (go_name, schema) for interface concrete types
-        self._interface_registry: dict[str, tuple[str, Schema]] = {}
+        # Maps id(representative) → go_name for interface concrete types
+        self._interface_registry: dict[int, str] = {}
         # Maps type_name → encode_fn for GobEncoder/BinaryMarshaler/TextMarshaler types
         self._gobencoder_registry: dict[str, Callable[[Any], bytes]] = {}
         # Maps type_name → marshaler variant: "gob", "binary", or "text" (default "gob")
@@ -97,19 +102,26 @@ class Encoder:
         """Name a struct type for interface values.
 
         When an interface field, element or map entry holds a struct whose
-        schema is named *schema.name* (a ``GobStruct``, ``FrozenGobStruct``
-        or ``@gobstruct`` instance), the encoder writes *go_name* as its
-        concrete type's name, unless the struct carries a ``go_name`` of its
-        own, as one decoded from an interface does.  Without either, it
-        writes the schema's bare name.
+        schema describes the same Go type as *schema* (a ``GobStruct``,
+        ``FrozenGobStruct`` or ``@gobstruct`` instance), the encoder writes
+        *go_name* as its concrete type's name, unless the struct carries a
+        ``go_name`` of its own, as one decoded from an interface does.
+        Without either, it writes the schema's bare name.
+
+        Two schemas describe the same type when they produce the same
+        definition: the same name, the same field names in the same order,
+        and the same field types.  So ``register("a.Point", A)`` and
+        ``register("b.Point", B)`` both hold for two schemas named ``Point``
+        of different shapes, and a struct gets a registered name only if its
+        own schema is that type.
 
         Args:
             go_name: The Go type name as ``gob.Register`` knows it on the Go
                 side: ``"main.Point"`` for ``gob.Register(Point{})`` in
                 package main, ``"*main.Point"`` for ``gob.Register(&Point{})``.
-            schema: The struct's schema; its *name* is the lookup key.
+            schema: The struct's schema.
         """
-        self._interface_registry[schema.name] = (go_name, schema)
+        self._interface_registry[id(self._representative(schema))] = go_name
 
     def register_codec(
         self,
@@ -277,22 +289,39 @@ class Encoder:
             return field_desc
         raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
 
-    def _struct_key(self, schema: Schema) -> Any:
-        """Return the registry key for *schema*: its name, or its identity if unnamed.
+    def _representative(self, schema: Schema) -> Schema:
+        """Return the schema that stands for every schema of *schema*'s type.
 
-        Go sends a struct type it first reached as a map key or element with an
-        empty name, so a decoded stream can hold several unnamed struct types;
-        those must not share one ID.
+        Two struct schemas get one type ID exactly when the definitions they
+        produce are identical: the same name (empty included), the same field
+        names in the same order, and field types that are the same wire type
+        (see ``_same_wire_type``).  So two types that share a bare name, as
+        Go's ``a.Point`` and ``b.Point`` do, never share an ID, and two
+        descriptors of one type always do: Go refuses a field whose type
+        reaches one of its types through two IDs.  The first schema met of
+        each definition becomes its representative; a schema object is
+        compared once, then found by identity.
         """
-        if schema.name:
-            return schema.name
-        if not any(s is schema for s in self._anonymous):
-            self._anonymous.append(schema)
-        return ("", id(schema))
+        known = self._representatives.get(id(schema))
+        if known is not None:
+            return known[1]
+        group = self._by_shape.setdefault((schema.name, tuple(schema.fields)), [])
+        for rep in group:
+            if _same_wire_type(schema, rep, set()):
+                break
+        else:
+            rep = schema
+            group.append(schema)
+        self._representatives[id(schema)] = (schema, rep)
+        return rep
+
+    def _registered_id(self, schema: Schema) -> int | None:
+        """Return the type ID struct *schema*'s type has on this stream, if any."""
+        return self._schema_registry.get(id(self._representative(schema)))
 
     def _struct_type_id(self, schema: Schema) -> int:
         """Return the type ID of struct *schema*, queueing its definition first if new."""
-        key = self._struct_key(schema)
+        key = id(self._representative(schema))
         type_id = self._schema_registry.get(key)
         if type_id is not None:
             return type_id
@@ -781,8 +810,9 @@ class Encoder:
 
             go_name = carried or ""
             if not go_name:
-                registered = self._interface_registry.get(schema.name)
-                go_name = registered[0] if registered else schema.name
+                go_name = self._interface_registry.get(
+                    id(self._representative(schema)), schema.name
+                )
             if not go_name:
                 raise GobEncodeError(
                     "a struct with no type name cannot go in an interface; wrap it "

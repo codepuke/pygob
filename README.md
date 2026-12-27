@@ -286,7 +286,7 @@ print(result.Value.X)         # 10: the concrete type is decoded automatically
 print(result.Value.go_name)   # main.Point
 ```
 
-For **Python→Go encoding**, the encoder must write the name the Go reader registered the type under: `main.Point` for `gob.Register(Point{})` in package `main`, `*main.Point` for `gob.Register(&Point{})`. A struct goes in under its `go_name` if it has one, so a decoded struct re-encodes as it came; else under the name `Encoder.register` gave its schema; else under its bare schema name, which Go accepts only after `gob.RegisterName("Point", Point{})`. The value must be a struct that carries its schema (a `GobStruct`, a `FrozenGobStruct` or an `@gobstruct` instance), since a plain dict does not say which type it is:
+For **Python→Go encoding**, the encoder must write the name the Go reader registered the type under: `main.Point` for `gob.Register(Point{})` in package `main`, `*main.Point` for `gob.Register(&Point{})`. A struct goes in under its `go_name` if it has one, so a decoded struct re-encodes as it came; else under the name `Encoder.register` gave its schema's type (a schema with the same name and the same fields in the same order); else under its bare schema name, which Go accepts only after `gob.RegisterName("Point", Point{})`. The value must be a struct that carries its schema (a `GobStruct`, a `FrozenGobStruct` or an `@gobstruct` instance), since a plain dict does not say which type it is:
 
 ```python
 import io

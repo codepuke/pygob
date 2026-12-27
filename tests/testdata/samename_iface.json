@@ -1,0 +1,24 @@
+{
+  "checked_by": "tests/test_same_name.py",
+  "type": "custom",
+  "values": [
+    {
+      "$type": "Box",
+      "V": {
+        "$T": "a.Point",
+        "v": {
+          "X": 7
+        }
+      }
+    },
+    {
+      "$type": "Box",
+      "V": {
+        "$T": "b.Point",
+        "v": {
+          "Name": "seven"
+        }
+      }
+    }
+  ]
+}

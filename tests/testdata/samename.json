@@ -1,0 +1,15 @@
+{
+  "checked_by": "tests/test_same_name.py",
+  "type": "custom",
+  "values": [
+    {
+      "$type": "SameName",
+      "A": {
+        "X": 7
+      },
+      "B": {
+        "Name": "seven"
+      }
+    }
+  ]
+}

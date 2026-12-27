@@ -107,7 +107,10 @@ instance, under the first name it has of:
 
 1. its `go_name`, which a struct decoded from an interface carries (and which
    a `GobStruct` can be given: `point.go_name = "main.Point"`);
-2. the name `Encoder.register` gave its schema's name;
+2. the name `Encoder.register` gave its schema's type: a schema that produces
+   the same definition, the same name and the same fields in the same order,
+   so `register("a.Point", APoint)` and `register("b.Point", BPoint)` both
+   hold for two types named `Point`;
 3. its schema's bare name, such as `Point`, which Go accepts only if it
    registered the type with `gob.RegisterName("Point", Point{})`.
 

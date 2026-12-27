@@ -1,0 +1,17 @@
+{
+  "checked_by": "tests/test_same_name.py",
+  "type": "custom",
+  "values": [
+    {
+      "$type": "SamePair",
+      "A": {
+        "X": 1,
+        "Y": 2
+      },
+      "B": {
+        "Y": 3,
+        "X": 4
+      }
+    }
+  ]
+}

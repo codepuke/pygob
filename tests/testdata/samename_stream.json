@@ -1,0 +1,12 @@
+{
+  "checked_by": "tests/test_same_name.py",
+  "type": "custom",
+  "values": [
+    {
+      "X": 7
+    },
+    {
+      "Name": "seven"
+    }
+  ]
+}

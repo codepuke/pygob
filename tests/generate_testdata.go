@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/codepuke/pygob/tests/samename/a"
+	"github.com/codepuke/pygob/tests/samename/b"
 )
 
 // --- Struct types used as test data ---
@@ -180,6 +183,43 @@ type PK struct {
 	M *map[string]int
 }
 
+// --- Struct types that share a bare name ---
+// gob names a struct type by its bare name, so a.Point and b.Point both
+// travel as "Point", with distinct type IDs.
+
+// SameName holds two types named Point, of different shapes.
+type SameName struct {
+	A a.Point
+	B b.Point
+}
+
+// SamePair holds two types named Pair, with the same fields in another
+// order, so mixing them up swaps the values silently.
+type SamePair struct {
+	A a.Pair
+	B b.Pair
+}
+
+// Box holds an interface.
+type Box struct{ V interface{} }
+
+// SameShape holds two types named Same with one definition, also as a map's
+// key and value. They may share one type ID, and Go still reads each.
+type SameShape struct {
+	A a.Same
+	B b.Same
+	M map[a.Same]b.Same
+}
+
+// registerSameName registers the types above that go in interfaces, under
+// short names (gob.Register would name them by their package paths).
+func registerSameName() {
+	gob.RegisterName("a.Point", a.Point{})
+	gob.RegisterName("b.Point", b.Point{})
+	gob.RegisterName("a.Same", a.Same{})
+	gob.RegisterName("b.Same", b.Same{})
+}
+
 // --- Interface values that keep their Go names ---
 
 // Celsius is a named basic type: it travels as a float64, and only its
@@ -286,6 +326,7 @@ func main() {
 	gob.Register(map[string]interface{}{})
 	gob.Register(Span{})
 	gob.Register(&PtrPoint{})
+	registerSameName()
 
 	dir := "testdata"
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -697,6 +738,17 @@ func main() {
 	// --- A struct key with nil pointers to a slice and a map ---
 	genMapKeys(dir, "map_pointer_field_key", map[PK]int{{N: 1}: 1, {N: 2}: 2})
 
+	// --- Struct types that share a bare name: pygob decodes, re-encodes,
+	// and Go reads each value back as the type it wrote ---
+	const sameNameTests = "tests/test_same_name.py"
+	genTypedStream(dir, "samename", sameNameTests, SameName{A: a.Point{X: 7}, B: b.Point{Name: "seven"}})
+	genTypedStream(dir, "samepair", sameNameTests, SamePair{A: a.Pair{X: 1, Y: 2}, B: b.Pair{Y: 3, X: 4}})
+	genTypedStream(dir, "samename_iface", sameNameTests, Box{V: a.Point{X: 7}}, Box{V: b.Point{Name: "seven"}})
+	genTypedStream(dir, "samename_stream", sameNameTests, a.Point{X: 7}, b.Point{Name: "seven"})
+	genTypedStream(dir, "sameshape", sameNameTests,
+		SameShape{A: a.Same{X: 1}, B: b.Same{X: 2}, M: map[a.Same]b.Same{{X: 3}: {X: 4}}},
+		Box{V: a.Same{X: 5}}, Box{V: b.Same{X: 6}})
+
 	fmt.Println("Done generating test data.")
 }
 
@@ -935,6 +987,31 @@ func genStream(dir, name string, vals ...interface{}) {
 			}
 		},
 		J{"type": "stream", "values": decoded})
+}
+
+// genTypedStream is genStream for a fixture its own tests check: the
+// sidecar holds what encoding/gob decodes, rendered by typedTree, so each
+// interface value shows which Go type it decoded to.
+func genTypedStream(dir, name, checkedBy string, vals ...interface{}) {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range vals {
+		must(enc.Encode(v))
+	}
+	dec := gob.NewDecoder(bytes.NewReader(buf.Bytes()))
+	decoded := make([]interface{}, len(vals))
+	for i, v := range vals {
+		p := reflect.New(reflect.TypeOf(v))
+		if err := dec.Decode(p.Interface()); err != nil {
+			log.Fatalf("%s: decoding value %d: %v", name, i, err)
+		}
+		decoded[i] = typedTree(p.Elem())
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		log.Fatalf("%s: want io.EOF after the last value, got %v", name, err)
+	}
+	write(dir, name, buf.Bytes(), J{"type": "custom", "checked_by": checkedBy, "values": decoded})
 }
 
 // tree renders a decoded value as JSON-ready data: a struct becomes an object

@@ -1,0 +1,38 @@
+{
+  "checked_by": "tests/test_same_name.py",
+  "type": "custom",
+  "values": [
+    {
+      "$type": "SameShape",
+      "A": {
+        "X": 1
+      },
+      "B": {
+        "X": 2
+      },
+      "M": {
+        "{3}": {
+          "X": 4
+        }
+      }
+    },
+    {
+      "$type": "Box",
+      "V": {
+        "$T": "a.Same",
+        "v": {
+          "X": 5
+        }
+      }
+    },
+    {
+      "$type": "Box",
+      "V": {
+        "$T": "b.Same",
+        "v": {
+          "X": 6
+        }
+      }
+    }
+  ]
+}

@@ -74,11 +74,13 @@ def test_emit_type_definition_idempotent():
 
 
 def test_emit_type_definition_registers_in_schema_registry():
-    """After emission, the schema name is in _schema_registry with the correct ID."""
+    """After emission, the schema's type is registered with the correct ID."""
     enc, _ = _make_encoder()
     schema = Schema("MyType", Value=INT)
     type_id = enc._emit_type_definition(schema)
-    assert enc._schema_registry["MyType"] == type_id
+    assert enc._registered_id(schema) == type_id
+    assert enc._registered_id(Schema("MyType", Value=INT)) == type_id  # an equal schema
+    assert enc._registered_id(Schema("MyType", Other=INT)) is None   # another type
 
 
 # ---------------------------------------------------------------------------
@@ -196,7 +198,7 @@ def test_emit_type_definition_nested_emits_outer_first():
     line_schema = Schema("Line", Start=point_schema, End=point_schema)
     outer_id = enc._emit_type_definition(line_schema)
 
-    point_id = enc._schema_registry["Point"]
+    point_id = enc._registered_id(point_schema)
     assert outer_id == FIRST_USER_ID
     assert point_id == FIRST_USER_ID + 1
 
@@ -695,8 +697,8 @@ def test_encode_dataclass_schema_auto_derived():
     buf = io.BytesIO()
     enc = Encoder(buf)
     enc.encode(_PointDC(X=1, Y=2))
-    # The registered name must match the @gobstruct name
-    assert "PointDC" in enc._schema_registry
+    # The registered type is the one @gobstruct derived
+    assert enc._registered_id(_PointDC.__gob_schema__) == FIRST_USER_ID
 
 
 def test_encode_dataclass_mixed_fields_round_trip():
@@ -1004,7 +1006,7 @@ def test_encode_nested_struct_outer_type_gets_lower_id():
     nested_schema = Schema("NestedStruct", Label=STRING, Origin=point_schema)
     enc, buf = _make_encoder()
     enc._emit_type_definition(nested_schema)
-    assert enc._schema_registry["NestedStruct"] < enc._schema_registry["Point"]
+    assert enc._registered_id(nested_schema) < enc._registered_id(point_schema)
 
 
 def test_encode_nested_struct_matches_go_decoded():
@@ -1076,8 +1078,7 @@ def test_encode_slice_of_structs_type_def_order():
     enc, buf = _make_encoder()
     enc.encode(items)
     # Point struct type ID should be assigned (65), slice type ID should be next (66)
-    assert "Point" in enc._schema_registry
-    point_id = enc._schema_registry["Point"]
+    point_id = enc._registered_id(schema)
     assert point_id == FIRST_USER_ID
     # The slice type should have the next ID
     slice_key = ("slice", point_id)
@@ -1183,14 +1184,11 @@ from pygob.wire import INTERFACE
 
 
 def test_encoder_register_stores_mapping():
-    """register(go_name, schema) stores the mapping in _interface_registry."""
+    """register(go_name, schema) names the schema's type."""
     enc, _ = _make_encoder()
     point_schema = Schema("Point", X=INT, Y=INT)
     enc.register("main.Point", point_schema)
-    assert "Point" in enc._interface_registry
-    go_name, stored_schema = enc._interface_registry["Point"]
-    assert go_name == "main.Point"
-    assert stored_schema is point_schema
+    assert enc._interface_registry == {id(point_schema): "main.Point"}
 
 
 def test_encoder_register_multiple_types():
@@ -1200,8 +1198,7 @@ def test_encoder_register_multiple_types():
     schema_b = Schema("TypeB", Y=INT)
     enc.register("pkg.TypeA", schema_a)
     enc.register("pkg.TypeB", schema_b)
-    assert enc._interface_registry["TypeA"][0] == "pkg.TypeA"
-    assert enc._interface_registry["TypeB"][0] == "pkg.TypeB"
+    assert enc._interface_registry == {id(schema_a): "pkg.TypeA", id(schema_b): "pkg.TypeB"}
 
 
 def test_encode_interface_field_round_trip():
@@ -1247,7 +1244,7 @@ def test_encode_interface_nil_field_omitted():
 
 
 def test_encode_interface_field_concrete_type_gets_type_id():
-    """The concrete type gets assigned a type_id in _schema_registry."""
+    """The concrete type gets a type ID."""
     from pygob.types import GobStruct
 
     point_schema = Schema("Point", X=INT, Y=INT)
@@ -1259,7 +1256,7 @@ def test_encode_interface_field_concrete_type_gets_type_id():
     enc.register("main.Point", point_schema)
     enc.encode(container)
 
-    assert "Point" in enc._schema_registry
+    assert enc._registered_id(point_schema) == FIRST_USER_ID + 1
 
 
 def test_encode_interface_unregistered_type_uses_bare_name():
@@ -1340,8 +1337,8 @@ def test_encode_interface_type_def_emitted_only_once():
     enc.encode(c1)
     enc.encode(c2)
 
-    # Same type_id should be used for Point in both encodings
-    assert enc._schema_registry["Point"] == enc._schema_registry["Point"]  # trivially true
+    # One Point definition serves both values
+    assert enc._registered_id(point_schema) == FIRST_USER_ID + 1
 
     buf.seek(0)
     dec = Decoder(buf)
