@@ -6,7 +6,7 @@ import dataclasses
 import reprlib
 import sys
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from pygob.codecs import Codec
@@ -32,6 +32,7 @@ from pygob.types import (
     Schema,
     SemanticType,
     SliceOf,
+    SupportsWrite,
     UInt,
     _check_kind,
     _same_wire_type,
@@ -42,7 +43,9 @@ from pygob.wire import BOOL, BYTES, COMPLEX, FIRST_USER_ID, FLOAT, INT, INTERFAC
 class Encoder:
     """Stream-oriented gob encoder.
 
-    Writes a sequence of framed messages to *stream*. Type definitions are
+    Writes a sequence of framed messages to *stream*, which may be anything
+    with a ``write(b)`` method: a file opened ``"wb"``, a ``gzip`` file, a
+    pipe, a ``BytesIO``. Type definitions are
     emitted automatically on first use and cached so they are never written
     more than once per type: two struct schemas are one type when they
     produce the same definition (see :meth:`register`).
@@ -71,7 +74,7 @@ class Encoder:
 
     def __init__(
         self,
-        stream: BinaryIO,
+        stream: SupportsWrite,
         *,
         codecs: "dict[str, Codec] | None" = None,
         max_depth: int = DEFAULT_MAX_DEPTH,

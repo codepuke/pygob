@@ -218,12 +218,13 @@ print(pygob.encode(None).hex())   # 03100000
 
 A class decorated with `@gobstruct("Point")` has a schema named `Point`, the
 bare name. Unless the Go reader registered the type under that name, register
-the name it did use, against the class's schema:
+the name it did use, against the class's schema, which `schema_of` returns
+(typed, unlike the `__gob_schema__` attribute where `@gobstruct` keeps it):
 
 ```python
 import io
 from dataclasses import dataclass
-from pygob import Decoder, Encoder, Schema, gobstruct, GOB_INTERFACE, GOB_STRING
+from pygob import Decoder, Encoder, Schema, gobstruct, schema_of, GOB_INTERFACE, GOB_STRING
 
 @gobstruct("Point")
 @dataclass
@@ -235,7 +236,7 @@ ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 
 buf = io.BytesIO()
 enc = Encoder(buf)
-enc.register("main.Point", Point.__gob_schema__)   # Go: gob.Register(Point{})
+enc.register("main.Point", schema_of(Point))   # Go: gob.Register(Point{})
 enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
 
 buf.seek(0)

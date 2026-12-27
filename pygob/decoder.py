@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 if TYPE_CHECKING:
     from pygob.codecs import Codec
@@ -25,6 +25,7 @@ from pygob.types import (
     Marshaler,
     Schema,
     SliceOf,
+    SupportsRead,
     _check_kind,
 )
 from pygob.wire import (
@@ -134,7 +135,9 @@ _SCALAR_READERS: dict[int, Callable[[BufferReader], Any]] = {
 class Decoder:
     """Stream-oriented gob decoder.
 
-    Reads a sequence of framed messages from *stream*.  Each message is
+    Reads a sequence of framed messages from *stream*, which may be anything
+    with a ``read(n)`` method that returns ``bytes``: a file opened ``"rb"``,
+    a ``gzip`` or ``zipfile`` member, a pipe, a ``BytesIO``.  Each message is
     either a type definition (which extends the internal type registry) or a
     value (which can be decoded once the type is known).
 
@@ -183,7 +186,7 @@ class Decoder:
 
     def __init__(
         self,
-        stream: BinaryIO,
+        stream: SupportsRead,
         *,
         codecs: "dict[str, Codec] | None" = None,
         max_depth: int = DEFAULT_MAX_DEPTH,

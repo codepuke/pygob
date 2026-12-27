@@ -35,6 +35,7 @@ from pygob.types import (
     UInt,
     gobstruct,
     register_semantic_type,
+    schema_of,
 )
 
 __all__ = [
@@ -50,6 +51,7 @@ __all__ = [
     "GobEncoded",
     "GobInterface",
     "gobstruct",
+    "schema_of",
     # Semantic type aliases (named primitives)
     "SemanticType",
     "register_semantic_type",
@@ -133,7 +135,7 @@ def encode(
 
 
 def decode(
-    data: bytes,
+    data: bytes | bytearray | memoryview,
     *,
     codecs: dict[str, Codec] | None = None,
     string_errors: str = "strict",
@@ -147,7 +149,8 @@ def decode(
 
     Args:
         data: Raw gob bytes (as produced by :func:`encode` or Go's
-            ``encoding/gob`` package).
+            ``encoding/gob`` package): ``bytes``, a ``bytearray`` or a
+            ``memoryview``.
         codecs: Optional ``dict[str, Codec]`` of built-in or custom codecs
             to install on the decoder (e.g. ``pygob.DEFAULT_CODECS``).
         string_errors: What to do with a string that is not valid UTF-8:

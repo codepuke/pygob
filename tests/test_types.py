@@ -563,3 +563,55 @@ class TestGobstructCollections:
             @dataclass
             class Bad:
                 X: Optional[int]  # noqa: UP007
+
+
+# ---------------------------------------------------------------------------
+# schema_of: the typed way to an @gobstruct class's schema
+# ---------------------------------------------------------------------------
+
+
+def test_schema_of_class_and_instance():
+    import pygob
+
+    @pygob.gobstruct("Point")
+    @dataclass
+    class Point:
+        X: int
+        Y: int
+
+    assert pygob.schema_of(Point) is Point.__gob_schema__  # type: ignore[attr-defined]
+    assert pygob.schema_of(Point(1, 2)) is pygob.schema_of(Point)
+    assert pygob.schema_of(Point) == pygob.Schema("Point", X=pygob.GOB_INT, Y=pygob.GOB_INT)
+
+
+@pytest.mark.parametrize("thing", [int, 3, {"X": 1}, object()])
+def test_schema_of_refuses_others(thing):
+    import pygob
+
+    with pytest.raises(TypeError, match="schema_of takes a @gobstruct class"):
+        pygob.schema_of(thing)
+
+
+def test_streams_need_only_read_or_write():
+    """Decoder needs read(n) and Encoder write(b): no BinaryIO."""
+    import pygob
+
+    class Sink:
+        def __init__(self) -> None:
+            self.parts: list[bytes] = []
+
+        def write(self, b: bytes) -> None:
+            self.parts.append(b)
+
+    class Source:
+        def __init__(self, data: bytes) -> None:
+            self.data = data
+
+        def read(self, n: int) -> bytes:
+            out, self.data = self.data[:n], self.data[n:]
+            return out
+
+    sink = Sink()
+    pygob.Encoder(sink).encode([1, 2])
+    assert pygob.Decoder(Source(b"".join(sink.parts))).decode() == [1, 2]
+    assert all(type(p) is bytes for p in sink.parts)

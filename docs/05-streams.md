@@ -49,8 +49,12 @@ unusable after an earlier framing error: ...", with the first error as its
 taken for a finished one. (Go's decoder reads on from the wrong place, decodes
 garbage, and loses the values after it.)
 
-Any file-like object works: a real file, a socket wrapped in a file object, or a
-`BytesIO`. `Decoder` reads only as far as each message requires, so it can be
+Any file-like object works: a real file, a socket wrapped in a file object, a
+`gzip` or `zipfile` member, a subprocess's stdout, or a `BytesIO`. `Decoder`
+needs only a `read(n)` method that returns `bytes`, and `Encoder` only a
+`write(b)` method, and the annotations say exactly that, so a type checker
+accepts all of them; `pygob.decode` takes `bytes`, a `bytearray` or a
+`memoryview`. `Decoder` reads only as far as each message requires, so it can be
 pointed at a stream that is still being written.
 
 One value can span several messages. When a value holds an interface whose

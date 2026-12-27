@@ -307,7 +307,7 @@ An `@gobstruct("Point")` class has a schema named `Point`, the bare name, so reg
 ```python
 import io
 from dataclasses import dataclass
-from pygob import gobstruct, Encoder, Schema, GOB_STRING, GOB_INTERFACE
+from pygob import gobstruct, schema_of, Encoder, Schema, GOB_STRING, GOB_INTERFACE
 
 @gobstruct("Point")
 @dataclass
@@ -318,7 +318,7 @@ class Point:
 ContainerSchema = Schema("Container", Name=GOB_STRING, Value=GOB_INTERFACE)
 buf = io.BytesIO()
 enc = Encoder(buf)
-enc.register("main.Point", Point.__gob_schema__)
+enc.register("main.Point", schema_of(Point))   # the class's schema, typed
 enc.encode({"Name": "box", "Value": Point(X=10, Y=20)}, schema=ContainerSchema)
 ```
 

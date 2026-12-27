@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import reprlib
 from collections.abc import ItemsView, Iterable, Iterator, KeysView, Mapping, ValuesView
-from typing import Any, Callable, TypeAlias, TypeVar, get_args, get_origin
+from typing import Any, Callable, Protocol, TypeAlias, TypeVar, get_args, get_origin
 
 from datetime import timedelta as _timedelta
 
@@ -453,6 +453,22 @@ class Schema:
 
 
 _T = TypeVar("_T")
+
+
+class SupportsRead(Protocol):
+    """What :class:`~pygob.Decoder` reads from: anything with ``read(n) -> bytes``.
+
+    A file opened ``"rb"``, a ``gzip`` or ``zipfile`` member, a subprocess's
+    stdout, a socket's ``makefile("rb")``, a ``BytesIO``.
+    """
+
+    def read(self, n: int, /) -> bytes: ...
+
+
+class SupportsWrite(Protocol):
+    """What :class:`~pygob.Encoder` writes to: anything with ``write(b)``."""
+
+    def write(self, b: bytes, /) -> object: ...
 
 
 class GobStructBase:
@@ -909,6 +925,28 @@ def gobstruct(name: str) -> Callable[[type[_T]], type[_T]]:
         return cls
 
     return decorator
+
+
+def schema_of(cls_or_instance: object) -> Schema:
+    """Return the :class:`Schema` of an ``@gobstruct`` class or instance.
+
+    ``@gobstruct`` keeps the schema on the class as ``__gob_schema__``, which
+    a type checker cannot see (a decorator cannot declare an attribute), so
+    this is the typed way to reach it::
+
+        enc.register("main.Point", schema_of(Point))
+
+    Raises:
+        TypeError: if *cls_or_instance* is not an ``@gobstruct`` class or an
+            instance of one.
+    """
+    cls = cls_or_instance if isinstance(cls_or_instance, type) else type(cls_or_instance)
+    schema = getattr(cls, _SCHEMA_ATTR, None)
+    if not isinstance(schema, Schema):
+        raise TypeError(
+            f"schema_of takes a @gobstruct class or an instance of one, got {cls_or_instance!r}"
+        )
+    return schema
 
 
 def _resolve_annotation(annotation: Any) -> FieldType:

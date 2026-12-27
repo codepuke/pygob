@@ -45,10 +45,12 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
-# tests/test_typing.py runs mypy with this configuration.
+# tests/test_typing.py runs mypy with this configuration: over pygob, and
+# over tests/typecheck, programs written from the docs that use pygob as a
+# user's code would.
 [tool.mypy]
 strict = true
-files = ["pygob"]
+files = ["pygob", "tests/typecheck"]
 python_version = "3.10"
 
 [dependency-groups]
