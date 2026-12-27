@@ -173,7 +173,10 @@ def decode(
         EndOfStreamError: if *data* is empty.
         GobDecodeError: if *data* is truncated or malformed, or the type is
             unknown.
-        ValueError: if *zero_value_budget* is negative or NaN.
+        TypeError: if *max_depth* is not an int, or *zero_value_budget* not
+            a number.
+        ValueError: if *max_depth* is below 1, or *zero_value_budget*
+            negative or NaN.
     """
     buf = BytesIO(data)
     dec = Decoder(

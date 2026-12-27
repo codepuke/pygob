@@ -114,7 +114,7 @@ def test_encoder_counts_as_the_decoder_does(shape, size):
     """The least max_depth the decoder needs is the least the encoder accepts."""
     kwargs = shape(size)
     data = _encode(kwargs, max_depth=1000)
-    need = next(d for d in range(1000) if _decodes(data, d))
+    need = next(d for d in range(1, 1000) if _decodes(data, d))
     assert not _decodes(data, need - 1)
     assert _encode(kwargs, max_depth=need) == data
     with pytest.raises(GobEncodeError, match=rf"value nests deeper than max_depth \({need - 1}\)"):
@@ -132,11 +132,41 @@ def test_limit_and_limit_plus_one():
 
 
 def test_scalars_take_no_level():
-    assert pygob.decode(pygob.encode(7, max_depth=0), max_depth=0) == 7
-    with pytest.raises(GobEncodeError, match=r"max_depth \(0\)"):
-        pygob.encode([1], max_depth=0)
-    with pytest.raises(GobEncodeError, match=r"max_depth \(0\)"):
-        pygob.encode(None, max_depth=0)  # a nil interface is a level, as for the decoder
+    """A struct of scalars is one level; a nil interface is one too, as for
+    the decoder; a slice inside a slice is two."""
+    point = Schema("Point", X=GOB_INT, Y=GOB_INT)
+    assert pygob.decode(pygob.encode({"X": 1}, schema=point, max_depth=1), max_depth=1) == {"X": 1, "Y": 0}
+    assert pygob.decode(pygob.encode(None, max_depth=1), max_depth=1) is None
+    with pytest.raises(GobEncodeError, match=r"max_depth \(1\)"):
+        pygob.encode([[1]], elem_type=SliceOf(GOB_INT), max_depth=1)
+
+
+_MAKERS = [
+    lambda depth: Decoder(io.BytesIO(), max_depth=depth),
+    lambda depth: Encoder(io.BytesIO(), max_depth=depth),
+    lambda depth: pygob.decode(pygob.encode(1), max_depth=depth),
+    lambda depth: pygob.encode(1, max_depth=depth),
+]
+_MAKER_IDS = ["Decoder", "Encoder", "decode", "encode"]
+
+
+@pytest.mark.parametrize("make", _MAKERS, ids=_MAKER_IDS)
+@pytest.mark.parametrize("depth", [True, False, 1.5, "10", None, 10.0], ids=repr)
+def test_max_depth_must_be_an_int(make, depth):
+    with pytest.raises(TypeError, match=rf"max_depth must be an int, got {type(depth).__name__}"):
+        make(depth)
+
+
+@pytest.mark.parametrize("make", _MAKERS, ids=_MAKER_IDS)
+@pytest.mark.parametrize("depth", [0, -1, -(2**70)])
+def test_max_depth_must_be_positive(make, depth):
+    with pytest.raises(ValueError, match=rf"max_depth must be 1 or more, got {depth}"):
+        make(depth)
+
+
+@pytest.mark.parametrize("make", _MAKERS, ids=_MAKER_IDS)
+def test_max_depth_of_one_is_taken(make):
+    make(1)
 
 
 def test_default_is_the_decoders():

@@ -20,7 +20,7 @@ from pygob.codec import (
     encode_uint,
 )
 from pygob.codecs import _check_codec, _check_codec_function
-from pygob.decoder import DEFAULT_MAX_DEPTH
+from pygob.decoder import DEFAULT_MAX_DEPTH, _check_max_depth
 from pygob.exceptions import GobEncodeError
 from pygob.types import (
     ArrayOf,
@@ -70,7 +70,9 @@ class Encoder:
     value is a level.  So a value that encodes at a depth decodes with the
     same ``max_depth``, and the default is the decoder's, 10,000.  A deeper
     value raises ``GobEncodeError``, as does one deeper than Python's
-    recursion limit allows, which binds first at the defaults.
+    recursion limit allows, which binds first at the defaults.  As for the
+    decoder, it must be an ``int`` of 1 or more (``TypeError`` for any other
+    type, ``ValueError`` for 0 or less).
     """
 
     def __init__(
@@ -83,7 +85,7 @@ class Encoder:
         self._stream = stream
         # How deeply values may nest, counted as the decoder counts (see
         # _deeper), and how deep the value being encoded is now.
-        self._max_depth = max_depth
+        self._max_depth = _check_max_depth(max_depth)
         self._depth = 0
         # Struct schemas are identified by the definition they produce (see
         # _representative): each schema object maps to one representative,

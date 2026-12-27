@@ -137,6 +137,10 @@ f = io.BytesIO(pygob.encode([1, 2, 3]))
 dec = Decoder(f, max_depth=100)   # the default is 10,000
 ```
 
+`max_depth` must be an `int` of 1 or more: any other type, a `bool` included,
+raises `TypeError`, and 0 or less `ValueError`, on `Decoder`, `decode()`,
+`Encoder` and `encode()` alike.
+
 Python's own recursion limit (`sys.getrecursionlimit()`, 1,000 frames by
 default) usually binds first: each level costs two or three frames, so at the
 default limit decoding stops roughly 400 to 500 levels down. That too surfaces

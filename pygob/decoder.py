@@ -94,6 +94,15 @@ _READ_CHUNK = 1 << 20
 STRING_ERRORS = ("strict", "replace", "surrogateescape")
 
 
+def _check_max_depth(depth: Any) -> int:
+    """Return *depth* if it is a valid ``max_depth``, else raise."""
+    if isinstance(depth, bool) or not isinstance(depth, int):
+        raise TypeError(f"max_depth must be an int, got {type(depth).__name__}")
+    if depth < 1:
+        raise ValueError(f"max_depth must be 1 or more, got {depth!r}")
+    return depth
+
+
 def _check_zero_value_budget(rate: Any) -> float:
     """Return *rate* if it is a valid ``zero_value_budget``, else raise."""
     if isinstance(rate, bool) or not isinstance(rate, (int, float)):
@@ -156,7 +165,9 @@ class Decoder:
     *max_depth* bounds how deeply values may nest (structs, slices, arrays,
     maps and interfaces each count one level).  A self-referential type lets a
     stream nest once per byte, so a deeper value raises ``GobDecodeError``,
-    as does one deeper than Python's recursion limit allows.
+    as does one deeper than Python's recursion limit allows.  It must be an
+    ``int`` of 1 or more: anything else (a ``bool`` included) is a
+    ``TypeError``, and 0 or less a ``ValueError``.
 
     *string_errors* says what to do with a Go string that is not valid UTF-8,
     which Go allows: ``"strict"`` (the default) raises ``GobDecodeError``;
@@ -201,6 +212,7 @@ class Decoder:
                 f"string_errors must be 'strict', 'replace' or 'surrogateescape', "
                 f"got {string_errors!r}"
             )
+        _check_max_depth(max_depth)
         _check_zero_value_budget(zero_value_budget)
         self._stream = stream
         self._scalar_readers = dict(_SCALAR_READERS)

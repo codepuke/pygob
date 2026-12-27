@@ -115,6 +115,10 @@ attached to the GitHub release.
   `GobEncodeError` beyond `time.Duration`'s ±292 years.
   `duration_to_timedelta` truncates toward zero, as Go's `Duration.Truncate`
   does: -1,500 ns is -1 µs, where it was -2 µs.
+- `max_depth`, on `Decoder`, `decode()`, `Encoder` and `encode()`, must be an
+  `int` of 1 or more: any other type (a `bool` included) is a `TypeError`,
+  and 0 or less a `ValueError`, as `zero_value_budget` checks its value. The
+  decoder used to take anything and fail later, or refuse every value.
 - `Decoder` and `Encoder` raise `TypeError` naming `Codec` for a `codecs`
   value that is not a `Codec`, such as the `TimeCodec` class an old docstring
   showed (it raised `AttributeError`), and `register_codec` for a class like
