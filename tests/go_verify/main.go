@@ -211,6 +211,12 @@ func mapsView(m Maps) map[string]interface{} {
 	return map[string]interface{}{"E_nil": m.E == nil, "N_nil": m.N == nil, "S_nil": m.S == nil, "T_nil": m.T == nil, "X": m.X}
 }
 
+// KeyT is a map key holding a time.Time (as in generate_testdata.go).
+type KeyT struct {
+	N int
+	T time.Time
+}
+
 // --- Struct types that share a bare name (as in generate_testdata.go) ---
 
 // SameName holds two types named Point, of different shapes.
@@ -739,6 +745,9 @@ func run(testName string, data []byte) {
 
 	case "map_pointer_field_key":
 		decodeOne[map[PK]int](data)
+
+	case "map_time_struct_keys":
+		decodeOne[map[KeyT]int](data)
 
 	// --- Marshaler fields: every Event in the stream, rendered by eventView ---
 	case "event_stream":

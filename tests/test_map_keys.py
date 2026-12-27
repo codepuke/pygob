@@ -291,3 +291,38 @@ def test_ordinary_keys_are_not_counted_as_flooding():
         {(i, -i): i for i in range(5000)},
     ):
         assert len(pygob.decode(pygob.encode(keys))) == len(keys)
+
+
+# ---------------------------------------------------------------------------
+# Keys distinct in Go that would be equal in Python
+# ---------------------------------------------------------------------------
+
+
+def test_time_keys_collapse_with_codecs_is_an_error():
+    """Go's map[KeyT]int with KeyT{N int; T time.Time}: one instant in two
+    zones, and two times a nanosecond apart. As datetimes, which compare
+    instants and hold microseconds, the four keys would be two."""
+    data, spec = load_testdata("map_time_struct_keys")
+    with pytest.raises(pygob.GobDecodeError, match=r"map of 4 entries.*2 of its keys are distinct in Go but equal.*without codecs"):
+        pygob.decode(data, codecs=DEFAULT_CODECS)
+    assert len(spec["value"]) == 4
+
+
+def test_time_keys_without_codecs_round_trip(go_verify):
+    data, spec = load_testdata("map_time_struct_keys")
+    keys = pygob.decode(data)
+    assert len(keys) == 4
+    result = go_verify("map_time_struct_keys", pygob.encode(keys))
+    assert result["ok"] is True, result.get("error")
+    assert result["value"] == spec["value"]
+
+
+def test_duplicate_keys_are_an_error():
+    """A stream that sends one key twice (no Go map holds that) is refused too."""
+    from pygob.codec import encode_int, encode_uint
+
+    header = pygob.encode({1: 1})
+    definition = header[: header[0] + 1]   # map[int]int, type ID 65
+    body = encode_int(65) + b"\x00" + encode_uint(2) + (encode_int(1) + encode_int(2)) * 2
+    with pytest.raises(pygob.GobDecodeError, match="map of 2 entries decodes to 1"):
+        pygob.decode(definition + encode_uint(len(body)) + body)

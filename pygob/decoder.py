@@ -720,6 +720,11 @@ class Decoder:
         struct as a :class:`FrozenGobStruct` and an array as a ``tuple``, at
         any depth, inside an interface key too.  A key holding a slice or a
         map, which Go does not allow, is an error.
+
+        Go's keys are distinct, so if two of them decode to equal Python
+        values (``int(1)`` and ``int64(1)`` in an interface, one instant in
+        two zones as datetimes) the map is refused rather than decoded with
+        an entry lost; so is a map whose keys flood one hash.
         """
         count = cur.read_uint()
         result: dict[Any, Any] = {}
@@ -769,6 +774,17 @@ class Decoder:
                     "is refused"
                 )
             hashes[h] = seen
+        if len(result) < count:
+            lost = count - len(result)
+            raise GobDecodeError(
+                f"map of {count} entries decodes to {len(result)}: {lost} of its keys "
+                "are distinct in Go but equal to another here, so entries would be "
+                "lost; decode with wrap_interfaces=True to keep interface keys "
+                "apart (Go's int(1), int64(1), true and 1.0 are all 1 in Python), "
+                "without codecs to keep time keys apart (a datetime compares "
+                "instants, to the microsecond), or with string_errors='strict' "
+                "or 'surrogateescape' rather than 'replace'"
+            )
         return result
 
     def _struct_template(

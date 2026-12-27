@@ -71,7 +71,8 @@ pygob.decode(data, string_errors="replace")           # {'\ufffd': 1}
 byte that is not part of valid UTF-8 becomes a lone surrogate, and the encoder
 always writes those back as the bytes they stand for, so the string round-trips
 exactly. `"replace"` puts U+FFFD in place of each invalid sequence, which reads
-better but loses the bytes, and can make distinct map keys collide.
+better but loses the bytes; a map whose keys it would make equal is refused
+(see [Type Mapping & Limitations](08-type-mapping.md#limitations)).
 
 ## Errors
 

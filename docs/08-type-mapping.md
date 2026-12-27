@@ -57,15 +57,21 @@ a nil one from an empty one: Go leaves both out, and pygob leaves out `[]` and
   An array inside a struct keeps its length in the decoded schema
   (`ArrayOf`), and an array map key decodes to a `tuple`, so both re-encode as
   arrays.
-- **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can
-  hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0`
-  (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and
-  `uint(1)`, which all decode to the Python `int` 1. So do string keys that
-  are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries
-  share one `dict` key, and the last one decoded wins. pygob does not raise on this, since
-  the data is valid. Decode with `wrap_interfaces=True` to keep interface keys
-  apart: each is a `GobInterface` holding its Go type's name, so `int(1)`,
-  `int64(1)`, `true` and `1.0` are four keys.
+- **Map keys distinct in Go must stay distinct in Python.** A Go map can
+  hold keys that differ in Go but would be equal in Python: in a
+  `map[interface{}]T`, `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with
+  equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the
+  Python `int` 1; with `DEFAULT_CODECS`, `time.Time` keys at one instant in two
+  zones, or less than a microsecond apart, since a `datetime` compares instants
+  and holds microseconds; and string keys that are not valid UTF-8, decoded
+  with `string_errors="replace"`. Rather than lose entries, the decoder raises
+  `GobDecodeError` for such a map, saying how many keys would collapse and
+  what keeps them apart: `wrap_interfaces=True` for interface keys (each is a
+  `GobInterface` holding its Go type's name, so `int(1)`, `int64(1)`, `true`
+  and `1.0` are four keys), decoding without codecs for time keys (a
+  `GobEncoded` holds the exact bytes), and `string_errors="surrogateescape"`
+  (or the strict default) for strings. A stream that sends one key twice, which
+  no Go map can, is refused the same way.
 - **Map ordering is not stable.** Go map iteration order is random, so
   byte-level comparison of map-containing streams is meaningless. Compare
   decoded values.

@@ -73,7 +73,8 @@ A re-encoded wrapper writes the same name and an equivalent type definition,
 so Go decodes it to the type it sent: `main.Celsius` above, not `float64`. Go
 map keys that differ in Go but are equal in Python, such as `int(1)`,
 `int64(1)`, `true` and `1.0` in a `map[any]int`, stay apart as wrapped keys,
-since their names differ (see
+since their names differ; unwrapped, they would be one key, so such a map is a
+`GobDecodeError` that points here (see
 [Type Mapping & Limitations](08-type-mapping.md#limitations)).
 
 A value a codec decoded re-encodes only through the same codec: with

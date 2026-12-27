@@ -76,7 +76,13 @@ historical zones). Anything else raises `GobDecodeError`. A valid time that
 24 hours or more, decodes to its `GobEncoded` instead, so decoding succeeds and
 the value re-encodes unchanged. Two things do not survive the trip into a
 `datetime`: nanoseconds below a microsecond, and the difference between UTC and
-a fixed zero offset, which both come back as UTC.
+a fixed zero offset, which both come back as UTC. Nor does the zone, for
+equality: two `datetime`s at one instant in different zones are equal. So a map
+whose `time.Time` keys (or keys holding one) are distinct in Go but would be
+equal as `datetime`s, one instant in two zones or two times under a
+microsecond apart, is a `GobDecodeError` with `DEFAULT_CODECS`, rather than a
+map with an entry lost; decode it without codecs to keep every key as the
+`GobEncoded` Go wrote.
 
 Encoding goes the other way: a `datetime` whose offset has seconds becomes
 version 2, as in Go, and an offset Go cannot write raises `GobEncodeError`.

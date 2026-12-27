@@ -248,8 +248,10 @@ def test_interface_key_holding_a_struct(go_verify):
 def test_distinct_keys_stay_distinct(go_verify):
     """Go's map[any]int{int(1): 1, int64(1): 2, true: 3, float64(1): 4, "a": 5}."""
     data, spec = load_testdata("map_any_distinct_keys")
-    plain = pygob.decode(data)
-    assert len(plain) == 2  # True == 1 == 1.0 in Python: three keys collapse into one
+    # True == 1 == 1.0 in Python: four of the keys would be one, so unwrapped
+    # the map is refused rather than decoded with entries lost.
+    with pytest.raises(GobDecodeError, match="3 of its keys are distinct in Go but equal"):
+        pygob.decode(data)
 
     wrapped = pygob.decode(data, wrap_interfaces=True)
     assert wrapped == {

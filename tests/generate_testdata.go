@@ -202,6 +202,27 @@ func mapsView(m Maps) J {
 	return J{"E_nil": m.E == nil, "N_nil": m.N == nil, "S_nil": m.S == nil, "T_nil": m.T == nil, "X": m.X}
 }
 
+// --- Map keys that are distinct in Go and equal as Python datetimes ---
+
+// KeyT is a map key holding a time.Time, which travels named inside a key
+// struct, so DEFAULT_CODECS decodes it to a datetime. Two of timeKeys's keys
+// are one instant in two zones, and two are a nanosecond apart: Go keeps four
+// entries, and four datetimes would be two.
+type KeyT struct {
+	N int
+	T time.Time
+}
+
+func timeKeys() map[KeyT]int {
+	t := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	return map[KeyT]int{
+		{N: 1, T: t}: 1,
+		{N: 1, T: t.In(time.FixedZone("CET", 3600))}: 2,
+		{N: 2, T: t.Add(1)}:                          3,
+		{N: 2, T: t.Add(2)}:                          4,
+	}
+}
+
 // --- Struct types that share a bare name ---
 // gob names a struct type by its bare name, so a.Point and b.Point both
 // travel as "Point", with distinct type IDs.
@@ -320,6 +341,13 @@ func main() {
 		n, err := strconv.Atoi(os.Args[2])
 		must(err)
 		must(gob.NewEncoder(os.Stdout).Encode(make([]Wide300, n)))
+		return
+	}
+	// "timekeys" writes timeKeys(), sorted, as a fresh process encodes it,
+	// so time.Time travels with its name.
+	if len(os.Args) == 2 && os.Args[1] == "timekeys" {
+		_, err := os.Stdout.Write(sortedMapStream(timeKeys()))
+		must(err)
 		return
 	}
 	// "fresh name" writes freshValues(name) to stdout; see genFresh.
@@ -792,6 +820,19 @@ func main() {
 	gen(dir, "top_nil_interface",
 		func(e *gob.Encoder) { must(e.Encode(&nilAny)) },
 		J{"type": "custom", "checked_by": nilTests, "values": []interface{}{nil}})
+
+	// --- Map keys distinct in Go that collapse as datetimes: written by a
+	// fresh process, since this one sends time.Time unnamed by now ---
+	self, err := os.Executable()
+	must(err)
+	timeKeysData, err := exec.Command(self, "timekeys").Output()
+	must(err)
+	var decodedTimeKeys map[KeyT]int
+	must(gob.NewDecoder(bytes.NewReader(timeKeysData)).Decode(&decodedTimeKeys))
+	write(dir, "map_time_struct_keys", timeKeysData, J{
+		"type": "custom", "checked_by": "tests/test_map_keys.py",
+		"value": tree(reflect.ValueOf(decodedTimeKeys)),
+	})
 
 	fmt.Println("Done generating test data.")
 }

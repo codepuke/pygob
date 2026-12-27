@@ -51,10 +51,12 @@ def test_surrogateescape_round_trips(go_verify):
     assert result["value"] == SPEC["value"]
 
 
-def test_replace_collapses_distinct_keys():
-    """Both keys become U+FFFD, so the map loses an entry, the documented cost
-    of "replace": the last one decoded wins."""
-    assert pygob.decode(DATA, string_errors="replace") == {"\ufffd": 1}
+def test_replace_cannot_collapse_distinct_keys():
+    """Both keys become U+FFFD, which would lose an entry, so the map is
+    refused, and the error names the remedy."""
+    with pytest.raises(GobDecodeError, match="1 of its keys are distinct in Go but equal.*string_errors"):
+        pygob.decode(DATA, string_errors="replace")
+    assert pygob.decode(pygob.encode({"\ufffd": 1}), string_errors="replace") == {"\ufffd": 1}
 
 
 def test_option_applies_to_every_string():
