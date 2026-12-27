@@ -145,7 +145,9 @@ attached to the GitHub release.
   body was rebuilt with `bytes +=`, so an 8 MB slice of 2 KiB strings took
   7.7 s (now 0.05 s). The bytes written are unchanged.
 - The encoder refuses an interface type name over 1,024 bytes of UTF-8,
-  which Go's decoder and pygob's refuse, rather than write it.
+  which Go's decoder and pygob's refuse, rather than write it, and one that
+  is not valid UTF-8 (a lone surrogate, or a surrogate-escaped byte), which
+  pygob's decoder refuses.
 - Two docstring examples did not work: `SemanticType`'s used the member Go
   sends as its zero (`zero=Status.active`), so `Status.active` reached Go as
   `""`; the codecs module's passed classes as codecs. Every docstring example

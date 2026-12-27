@@ -415,3 +415,25 @@ def test_interface_name_of_1024_bytes_is_written():
     name = "main." + "X" * 1019
     data = pygob.encode(GobInterface(name, GOB_INT, 1))
     assert pygob.decode(data, wrap_interfaces=True) == GobInterface(name, GOB_INT, 1)
+
+
+@pytest.mark.parametrize("name", ["main.\udcff", "a\ud800b"], ids=["surrogate-escape", "lone-surrogate"])
+def test_interface_name_that_is_not_utf8_is_refused(name):
+    """pygob's decoder reads an interface type name as strict UTF-8, so the
+    encoder does not write one that is not: a surrogate-escaped byte, which
+    a string value may carry, is refused in a name, from a GobInterface, a
+    struct's go_name or a registered name, before anything is written."""
+    message = r"interface type name .* is not valid UTF-8"
+    with pytest.raises(GobEncodeError, match=message):
+        pygob.encode(GobInterface(name, GOB_INT, 1))
+    point = GobStruct("Point", POINT, X=1, Y=2)
+    point.go_name = name
+    buf = io.BytesIO()
+    with pytest.raises(GobEncodeError, match=message):
+        Encoder(buf).encode({"Name": "n", "Value": point}, schema=CONTAINER)
+    enc = Encoder(io.BytesIO())
+    enc.register(name, POINT)
+    with pytest.raises(GobEncodeError, match=message):
+        enc.encode({"Name": "n", "Value": GobStruct("Point", POINT, X=1, Y=2)}, schema=CONTAINER)
+    # A string value keeps its surrogate escapes, as before.
+    assert pygob.decode(pygob.encode("a\udcffb"), string_errors="surrogateescape") == "a\udcffb"

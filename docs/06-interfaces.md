@@ -157,8 +157,11 @@ such as `main.Point`. `wire_type` is a field type descriptor, as in a `Schema`
 `GOB_INTERFACE`, since an interface always holds a value of a concrete type.
 The value may hold further interfaces, such as a `[]interface {}` of
 `GobInterface` elements. Go's decoder refuses a name longer than 1,024 bytes of
-UTF-8, so the encoder raises `GobEncodeError` for one rather than write it,
-whether it comes from a `GobInterface`, a struct's `go_name` or `register`.
+UTF-8, and pygob's reads a name as strict UTF-8, so the encoder raises
+`GobEncodeError` for a longer name, or one holding a lone surrogate (such as a
+byte `string_errors="surrogateescape"` escaped, which a string value may
+carry), rather than write it, whether it comes from a `GobInterface`, a
+struct's `go_name` or `register`.
 
 On the Go side, every type that arrives in an interface must be registered
 with `gob.Register`, except the ones Go registers itself: the basic types

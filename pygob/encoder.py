@@ -1396,17 +1396,26 @@ _MAX_INTERFACE_NAME = 1024
 def _interface_name(go_name: str) -> bytes:
     """Return *go_name* encoded as gob writes an interface's concrete type name.
 
+    The name is strict UTF-8, as pygob's decoder reads it: unlike a string
+    value, it may not carry surrogate escapes for bytes that are not UTF-8.
+
     Raises:
-        GobEncodeError: if it is longer than Go's decoder accepts.
+        GobEncodeError: if it is not valid UTF-8, or is longer than Go's
+            decoder accepts.
     """
-    name = encode_string(go_name)
-    size = len(go_name.encode("utf-8", "surrogateescape"))
-    if size > _MAX_INTERFACE_NAME:
+    try:
+        raw = go_name.encode("utf-8")
+    except UnicodeEncodeError as exc:
         raise GobEncodeError(
-            f"interface type name of {size} bytes exceeds the "
+            f"interface type name {_short(go_name)} is not valid UTF-8 "
+            f"({exc.reason} at index {exc.start}); pygob's decoder reads names strictly"
+        ) from None
+    if len(raw) > _MAX_INTERFACE_NAME:
+        raise GobEncodeError(
+            f"interface type name of {len(raw)} bytes exceeds the "
             f"{_MAX_INTERFACE_NAME}-byte limit Go's decoder accepts"
         )
-    return name
+    return encode_uint(len(raw)) + raw
 
 
 def _carried_schema(value: object) -> Schema | None:
