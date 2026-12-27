@@ -11,11 +11,11 @@ Working log for `pygob`. Claude Code reads this at the start of each session and
 
 ## Current state
 
-**Status:** Ready for v0.2.0. Round-3 rulings (N1, N2, N4, N5, N8, N10; N3 closed without code) implemented on top of v0.1.0; pyproject says 0.2.0 and CHANGELOG.md has the v0.2.0 entry. Not tagged, no release assets built: the lead tags, builds and releases.
-**Last session:** 2026-12-11 (Session 4), the round-3 rulings. See the handoff entry below.
+**Status:** Ready for v0.2.0. Round-3 rulings (N1, N2, N4, N5, N8, N10; N3 closed without code) and the round-4 rulings (S1-S9, S11, S12, S14, T13 docs, P2, P4, P7, P8, X2; S10 and S13 needed no change) implemented on top of v0.1.0; pyproject says 0.2.0 and CHANGELOG.md's v0.2.0 entry has both rounds. Not tagged, no release assets built: the lead tags, builds and releases.
+**Last session:** 2026-12-26 (Session 5), the round-4 rulings. See the handoff entry below.
 **Branch:** main (commits not pushed; the lead reviews and pushes).
 
-**Next session:** "Discovered work" item 12 (a decision, not a bug fix). CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
+**Next session:** "Discovered work" items 13-18 (small; none blocks the release). CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
 
 ---
 
@@ -76,8 +76,28 @@ Resolved: decode with `wrap_interfaces=True` and every interface value comes bac
 
 Item 8's remainder, kept apart because the spec settled structs only. The README and docs/02 say so. An opt-in `GobInterface`-returning decode mode is the likely fix; it needs a cross-port decision.
 
-### 12. A map key holding a non-nil pointer to a slice or map is refused, with a wrong reason
+### 12. RESOLVED (`e6e80c8`, X2) A map key holding a non-nil pointer to a slice or map is refused, with a wrong reason
+Resolved: inside a key, a slice decodes to a `tuple` and a map to the new `FrozenMap` (hashable, equal by items); the encoder takes both back, and Go reads the generator's `map[PK]int` back. Keys compare by value, so two Go keys whose pointees are equal are refused by S12. A map whose key type itself is a slice or map (which Go cannot declare) is still refused, with a correct message.
+
 Go allows a slice or a map in a key struct through a pointer (`type PK struct{ N int; S *[]int }` is comparable), and gob flattens the pointer, so the key's field is a plain slice on the wire. pygob raises `GobDecodeError: map key holds a slice (type_id 65), which is not hashable; Go does not allow one either` (D4), and the last clause is wrong for pointers. A nil pointer decodes (to `None`, since `d5ddd30`). Repro: `go run` a program that encodes `s := []int{1}; map[PK]int{{N: 1, S: &s}: 1}` and pass the bytes to `pygob.decode`. Decoding it needs a hashable form for a slice or map inside a key (a tuple, a frozen mapping), which is a cross-port decision; at least the message should say "through a pointer".
+
+### 13. CLAUDE.md's tables predate round 4
+CLAUDE.md's "Encoding types" table says `list` is a slice and `dict` a map; slices also take tuples and maps any mapping now, `[]byte` takes `bytearray` and `memoryview`, `bool` and `int` no longer cross, and ints are range-checked. Its "Interface values" paragraph says the encoder uses "the name `Encoder.register` gave the schema's name"; it is the name registered for the schema's definition (S1). Its "Decoded types" table lacks `FrozenMap` and the tuple for a slice in a key. Left alone: CLAUDE.md is the lead's to edit; the docs and README say all of this.
+
+### 14. A surrogate-escaped interface name is written but not read back
+The encoder writes every string with `surrogateescape`, interface type names included, but the decoder reads names strictly (a name that is not UTF-8 is a `GobDecodeError`, per P5 in round 2). So `GobInterface("main.\udcff", ...)` encodes and pygob cannot decode it (Go reads any bytes). Either refuse such a name when encoding or read names with `string_errors`; a cross-port question, since gobts and gobdotnet read names strictly too.
+
+### 15. `max_depth` is not validated
+Neither `Decoder(max_depth=...)` nor the new `Encoder(max_depth=...)` checks its argument: a string or a float fails later with a `TypeError` from a comparison, a negative value refuses everything. gobts validates its option (RangeError). Validate both alike (an int, 0 or more) if wanted.
+
+### 16. A stream cut between a value's messages is not sticky
+S9 makes framing errors fatal: a corrupt length, a length at the limit, a stream ending inside a length or a body. A stream that ends cleanly between messages but inside a value (after a top-level interface's definition message, say) raises `GobDecodeError` once, and the next `decode()` then reports `EndOfStreamError`, as Go reports `io.EOF` after `io.ErrUnexpectedEOF`. The ruling's list does not cover this case, so it was left as it was; a loop that stops on `EndOfStreamError` still sees the error first.
+
+### 17. Two registered names for one definition: the last wins
+`Encoder.register` keys by the schema's definition (S1). Go's `a.Same{X int}` and `b.Same{X int}` share one, so `register("a.Same", A)` then `register("b.Same", B)` leaves `b.Same` for both, silently. A decoded struct keeps its own `go_name`, so round trips are unaffected; only hand-built values that rely on `register` are. Raising on a second, different name for one definition is an option.
+
+### 18. The encoder keeps every schema object it has seen
+S1's identity cache maps each schema object to its definition's representative and holds it, so an `Encoder` that sees a new `Schema` object per value (a helper building one per call) grows by one small entry per value. Bounded for decoded values (one schema per type ID). A `WeakKeyDictionary` would not do as is: a `Schema` is unhashable by identity (it defines `__eq__`). Revisit only if a long-lived encoder shows it.
 
 ---
 
@@ -108,7 +128,20 @@ Go allows a slice or a map in a key struct through a pointer (`type PK struct{ N
 - **2026-12-11 (S4) — N1: `wrap_interfaces`, off by default.** The wrapper holds the name as sent and the decoder's cached descriptor (a struct's is its `gob_schema`); the inner struct keeps `go_name`. A nil interface stays `None`. With the option on, an interface whose concrete type ID is 8 (the interface type itself; no Go encoder writes one) is a `GobDecodeError`; unwrapped it still decodes as before. The `interface_wrapped` fixture is written by a fresh child process of the generator (`fresh interface_wrapped`), so `time.Time` travels named and no other fixture's IDs move; it is `custom`, checked by `tests/test_wrap_interfaces.py`.
 - **2026-12-11 (S4) — N3: closed without code.** Per-type zero templates exist since D1: `Decoder._struct_template` (decoder.py:694-718) builds and caches the shared zeros and the slice and map factories, `_zero_value_for` (:720) gives each field's zero, and `_decode_struct` (:569-575) copies the template with `dict(zeros)` and a fresh `[]`/`{}` per mutable field. Every shared zero is immutable (numbers, strings, `None`), absent structs and arrays are `None`, so templates never nest, and N4 adds nothing mutable. The one remaining cost, a slot per declared field per value, goes only with a shared-template overlay, which D1 rejected; no benchmark.
 - **2026-12-11 (S4) — N10: CI.** `.github/workflows/test.yml`: push and pull_request to main, ubuntu-latest, Go 1.27.x, uv 0.13.13 with Python 3.10; gofmt and vet over `tests/`, a check that regenerating fixtures changes none, a go_verify warm-up, then `uv run --locked pytest` (which runs mypy). setup-uv is pinned by commit SHA, as gobts pins setup-bun. `.github` is kept out of the sdist.
-- **2026-12-11 — Codec failures are decode errors.** An exception other than `GobError` from a registered codec surfaces as `GobDecodeError` with the original chained as `__cause__`.
+- **2026-12-11 — Codec failures are decode errors.** An exception other than `GobError` from a registered codec surfaces as `GobDecodeError` with the original chained as `__cause__`. (Superseded by S3 in Session 5: every exception, `GobError`s included.)
+- **2026-12-26 (Session 5) — S1: one type ID per definition.** Each struct schema object maps, through an identity cache (`Encoder._representatives`, holding the object), to the first schema met with the same definition: name, field names in order, and field types compared by wire identity (`types._same_wire_type`: primitives by ID, `SemanticType` by wire type, `Marshaler` by name and kind, collections by kind, length and children, co-inductively). Candidates are grouped by name and field names. Registries key by `id(representative)`; `register()` too, so a struct gets a registered name only if its schema is that definition. `Schema.__eq__` stays order-insensitive; the encoder never uses it. Two unnamed equal schemas now share an ID (N9's identity rule is gone). Collections keep their structural keys; a self-referential collection is still identified by its descriptor, so build it once.
+- **2026-12-26 (Session 5) — S2: per-kind zeros.** A slice field is left out when `None` or an empty list or tuple; a map only when `None`; arrays and structs only when `None`. An absent map field still decodes to `{}` (judge).
+- **2026-12-26 (Session 5) — S5: what a slot takes.** bool: `bool`; int/uint: `int` but not `bool`, within int64/uint64; float: `float` or `int`; complex: `complex`, `float` or `int`; string: `str`; bytes: `bytes`, `bytearray`, `memoryview`; slice/array: `list` or `tuple`; map: any `Mapping`; struct: `dict`, `GobStruct`, `FrozenGobStruct`, `@gobstruct` instance (a plain dataclass is refused), and a carried schema must share the slot's representative. Unknown dict or `GobStruct` keys are refused (judge). `_is_zero_value` says a value of the wrong kind is never zero, so `False` or `0.0` in an int field is refused, not omitted. The path in the message (`Outer.Items[1].Y`, `(key ...)`, `[...]` for a map value, `(go_name)` for an interface) is gathered innermost first as a list on the exception and written once by `encode()`, with the middle elided past 24 steps, so a 10,000-deep error costs linear time. The encoder refuses ints beyond 64 bits; the decoder still reads them (the 2026-12-11 decision stands for decoding).
+- **2026-12-26 (Session 5) — S4: the encoder counts as the decoder.** `Encoder(max_depth=DEFAULT_MAX_DEPTH)` and `encode(max_depth=...)`; each struct, slice, array, map and interface value is a level, nil and empty included, scalars and marshalers none; an interface holding a struct is two. A test finds the decoder's least `max_depth` for six shapes and checks the encoder's is the same. `RecursionError` becomes `GobEncodeError` "value nests deeper than Python's recursion limit (N) allows", from None; at the default limit the encoder stops about 300 levels down (the decoder about 400-500).
+- **2026-12-26 (Session 5) — S6: inference from any element.** At the top level only: if any element, key or value is `None` or a `GobInterface`, that position is `GOB_INTERFACE`; otherwise the first decides, as before. `encode(None)` writes `03 10 00 00`.
+- **2026-12-26 (Session 5) — S7: checked at write time.** Covers `GobInterface` names, carried `go_name`s and registered names; not checked in `register()` or the `GobInterface` constructor.
+- **2026-12-26 (Session 5) — S3: the nearest struct names the field.** A codec's exception becomes a private `_CodecFailure` (a `GobDecodeError`); the nearest enclosing struct converts it, once, to a plain `GobDecodeError` naming the struct and field, `decode()` converts one with no struct around it. `Unrepresentable` is still the signal to keep the `GobEncoded`. A map key whose hash raises is a `GobDecodeError` too.
+- **2026-12-26 (Session 5) — S9: the framing errors.** A length prefix longer than 8 bytes, a length at or over pygob's 1 GiB message limit (the ruling said 64 MiB, gobspect's figure; pygob's limit did not change), and a stream ending inside a length or a body. Kept on `Decoder._broken`; `decode()` checks it first. Empty messages still raise as before (out of scope).
+- **2026-12-26 (Session 5) — S11: what is counted.** Only maps of more than 64 entries; only keys that grew the dict (duplicates fall to S12); not str, bytes, or ints within the hash modulus (2**61 - 1), whose hashes a stream cannot aim. Measured cost on 100,000-entry maps: int 131 -> 146 ms, str 144 -> 155, float 149 -> 203, [2]int 335 -> 387, struct 595 -> 660, UUID with codecs 346 -> 389; 8-entry maps unchanged.
+- **2026-12-26 (Session 5) — S12: fewer entries than the count is an error.** Checked after the map is built, for every map, including a `FrozenMap` in a key; the message names all three remedies.
+- **2026-12-26 (Session 5) — X2: a key's slices and maps.** Tuple and `FrozenMap` only inside a key (`_in_key`); `FrozenMap` is exported. A map whose key type is itself a slice or a map stays refused, with "which Go does not allow".
+- **2026-12-26 (Session 5) — P7: protocols, not BinaryIO.** `pygob.types.SupportsRead` (`read(n, /) -> bytes`) and `SupportsWrite` (`write(b, /) -> object`), not in `__all__`. `schema_of` takes an `@gobstruct` class or instance only. The hunter's user2.py is kept as the new docs example (with `schema_of`), imports sorted: as written it used `__gob_schema__`, which no annotation can make visible.
+- **2026-12-26 (Session 5) — P8: literal blocks, run.** `tests/test_docstrings.py` runs every literal block (after a line ending in a colon) of every docstring in the package, a docstring's blocks in order in one namespace, after pygob's names, `io`, `enum` and `dataclass` are imported, beside a `data.gob`. Not `doctest`: the docstrings use `::` blocks, as the docs do, and none prints. `register_codec` refuses a class only if it holds the function as a static or class method (as `TimeCodec` does), so `bytes` still works as an encode function.
 
 ---
 
@@ -203,3 +236,36 @@ New fixtures (generated; existing fixtures unchanged): `zero_value_budget_fits`,
 New fixtures (generated, deterministic; existing fixtures unchanged): `array_absent`, `recursive_collections`, `interface_wrapped` (from a fresh child process), `map_any_distinct_keys`, `map_pointer_field_key`. The generator's Go alias `M` is now `J`, freeing `M` for `type M map[string]M`. New `go_verify` cases `array_absent_stream`, `recursive_collections_stream` and `map_pointer_field_key`, and registrations for `Celsius`, `time.Time`, `map[string]interface{}`, `S`, `M`, `A`. New test files: `test_typing.py`, `test_arrays.py`, `test_recursive_collections.py`, `test_wrap_interfaces.py`. Suite: 1103 passed (`uv run --locked pytest`, about 20 s; 1099 also passed on Python 3.14 before the follow-up); `uv run mypy` clean; ruff 99 findings, down from 103, none new.
 
 **Left:** Nothing from the rulings; "Discovered work" item 12. Tag, push, release assets and the first CI run are the lead's.
+
+---
+
+### 2026-12-26 (Session 5)
+
+**Summary:** Implemented the round-4 rulings for pygob (judge_ports4.md), in the order P2, S1, S2, S5, S6, S7, S4, S3, S8, S9, S11, S12, P4, X2, P7, P8, then the T13 docs. P2: encoding appends to one buffer, linear (8 MB in 0.05 s, was 7.7 s), bytes unchanged. S1: struct schemas share a type ID exactly when their definitions are identical, so same-named Go types from two packages round-trip, and one Go type never reaches a field through two IDs. S2: empty slices are left out, empty maps sent. S5: every value is checked against its slot's Go kind, with the path in the error. S6: `None` makes an interface position; `encode(None)` writes a top-level nil interface. S7: interface names over 1,024 bytes are refused. S4: the encoder enforces the decoder's depth limit, counted the same, and `RecursionError` is a `GobEncodeError`. S3: every codec exception is a `GobDecodeError`. S8: an interface of an interface is always an error. S9: framing errors are fatal and sticky. S11: maps that flood one hash are refused. S12: maps whose Go keys collapse in Python are refused. P4: exact durations, truncation toward zero, range check. X2: a key's pointer fields decode to `tuple` and `FrozenMap`. P7: stream protocols, bytes-like `decode()`, `schema_of`, four user programs type-checked. P8: docstring examples fixed and run; codec classes refused with a `TypeError` naming `Codec`. T13: absent marshaler fields documented. S10 and S13 needed nothing.
+
+**Done:**
+- `d2db220` Encode into one growing buffer: linear time (P2)
+- `b381502` Give struct schemas one type ID per definition, not per name (S1)
+- `e68ec59` Leave out empty slice fields; keep sending empty maps (S2)
+- `26a2aeb` Check every encoded value against its slot's Go kind (S5)
+- `5eb0d2b` Infer interfaces from None; encode a top-level nil interface (S6)
+- `2256a62` Refuse interface type names longer than Go reads (S7)
+- `b1bad87` Enforce the decoder's depth limit when encoding (S4)
+- `d18b251` Wrap every codec exception in GobDecodeError (S3)
+- `5f83593` Refuse an interface whose concrete type is an interface, always (S8)
+- `d322ea8` Make framing errors fatal and sticky (S9)
+- `c681f4b` Refuse maps whose keys flood one Python hash (S11)
+- `7327dfa` Refuse a map whose distinct Go keys collapse in Python (S12, P5)
+- `c23e931` Convert durations exactly, truncating toward zero (P4, S14)
+- `e6e80c8` Decode a key's slice or map pointer field hashable (X2)
+- `f831963` Type the streams as protocols; add schema_of (P7)
+- `841d03c` Fix and run the docstring examples; refuse codec classes (P8)
+- `0d9db60` Document absent marshaler fields: None, either way (T13)
+- `d04e891` CHANGELOG: the round-4 fixes in v0.2.0
+- `488d304` README: the new modules, test files and Go packages in the layout
+- `d2d154e` Check S5's new value forms against Go
+- this file
+
+New fixtures (generated, deterministic; existing fixtures unchanged): `samename`, `samepair`, `samename_iface`, `samename_stream`, `sameshape` (from the new Go packages `tests/samename/a` and `b`), `struct_empty_collections`, `top_any_slice_nil_first`, `top_any_map_nil_value`, `top_nil_interface`, `map_pointer_field_key_set`, `map_pointer_field_key_equal`, `map_time_struct_keys` (from a fresh child process, `timekeys`, so the time travels named). New `go_verify` cases: the five same-name ones, `point_map`, `two_nodes`, `struct_empty_collections`, `map_string_any_stream`, `map_pointer_field_key_set`, `map_time_struct_keys`. New test files: `test_same_name.py`, `test_omitted_fields.py`, `test_value_checks.py`, `test_encode_depth.py`, `test_docstrings.py`, and `tests/typecheck/` (type-checked by the mypy job, never run). Suite: 1310 passed (`uv run --locked pytest`, about 10 s, mypy included), also on Python 3.14; gofmt, vet and the fixture check clean; ruff 98 findings, down from 99, none new. The hunter's 44 Go round-trip cases (`hunt-pygob/rtbin`) now fail only as documented: same_name and top_any_slice_nil_first pass, and two unwrapped interface-key cases became the S12 error.
+
+**Left:** "Discovered work" items 13-18. Tag, push, release assets and the first CI run are the lead's.
