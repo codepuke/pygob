@@ -691,8 +691,9 @@ pygob/
 ├── __init__.py      # Public API, encode() and decode()
 ├── codec.py         # Unsigned/signed int, float, string, bytes encode/decode
 ├── wire.py          # Bootstrap type IDs, wireType struct definitions and decoding
-├── types.py         # GobStruct, FrozenGobStruct, Schema, @gobstruct, UInt, SemanticType,
-│                    # SliceOf, MapOf, ArrayOf, Marshaler, GobEncoded, GobInterface
+├── types.py         # GobStruct, FrozenGobStruct, FrozenMap, Schema, @gobstruct, schema_of,
+│                    # UInt, SemanticType, SliceOf, MapOf, ArrayOf, Marshaler, GobEncoded,
+│                    # GobInterface, the stream protocols
 ├── codecs.py        # Built-in codecs (time.Time, uuid.UUID) and Unrepresentable
 ├── decoder.py       # Decoder: stream framing, type registry, value decoding, limits
 ├── encoder.py       # Encoder: stream framing, type emission, value encoding
@@ -703,7 +704,9 @@ tests/
 ├── generate_testdata.go   # Go program: generates .gob + .json testdata pairs
 ├── go_verify/
 │   └── main.go            # Go program: reads gob from stdin, returns JSON result
+├── samename/              # Go packages a and b, whose struct types share bare names
 ├── testdata/              # Generated fixtures (.gob + .json pairs, committed)
+├── typecheck/             # User programs from the docs, type-checked, never run
 ├── conftest.py            # Fixtures: testdata loader, go_verify subprocess helper
 ├── test_decoder.py        # Decoding Go-generated .gob files
 ├── test_encoder.py        # Encoding, and Python round trips
@@ -712,8 +715,10 @@ tests/
 ├── test_error_handling.py # Malformed and hostile input, the limits
 ├── test_examples.py       # The snippets shown on codepuke.com
 ├── test_docs.py           # Every Python block in this README and docs/ runs
-├── test_typing.py         # mypy --strict over pygob/
-└── test_*.py              # Codec, wire, types, interfaces, map keys, marshalers, strings, arrays
+├── test_docstrings.py     # Every example in pygob's docstrings runs
+├── test_typing.py         # mypy --strict over pygob/ and tests/typecheck/
+└── test_*.py              # Codec, wire, types, interfaces, map keys, marshalers, strings,
+                           # arrays, same-named types, value checks, omitted fields, depth
 ```
 
 ### Running tests
