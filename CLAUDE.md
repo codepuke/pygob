@@ -110,9 +110,9 @@ fieldType is: {Name string, Id int}
 | complex | `complex` | |
 | string | `str` | Strict UTF-8 by default; `string_errors="surrogateescape"` keeps any bytes (the encoder always writes surrogate escapes back as bytes), `"replace"` uses U+FFFD |
 | []byte | `bytes` | |
-| slice | `list` | |
+| slice | `list` | A `tuple` when it sits inside a map key |
 | array | `list` | Array length not preserved on the value; a `tuple` as a map key; an absent field (only a nil `*[N]T` is omitted) is `None` |
-| map | `dict` | |
+| map | `dict` | A `FrozenMap` when it sits inside a map key |
 | struct | `GobStruct` | Dict-like with `.gob_type` name and attribute access; a hashable `FrozenGobStruct` as a map key (both share the read-only base `GobStructBase`) |
 | interface | decoded inner value with `.gob_type` on structs; with `wrap_interfaces=True`, `GobInterface(go_name, descriptor, value)` | |
 | GobEncoder/BinaryMarshaler/TextMarshaler | `GobEncoded(type_name, data, kind)` | kind is "gob", "binary" or "text"; immutable, hashable; or a codec's value |
@@ -121,15 +121,15 @@ fieldType is: {Name string, Id int}
 
 | Python type | Gob type | Notes |
 |-------------|----------|-------|
-| `int` | signed int | Default |
+| `int` | signed int | Default; range-checked (int64, or uint64 for an unsigned slot); a `bool` is refused |
 | `UInt(n)` | unsigned int | The one scalar wrapper type |
-| `bool` | bool | |
+| `bool` | bool | Only a `bool`; an `int` is refused |
 | `float` | float64 | |
 | `complex` | complex128 | |
 | `str` | string | |
-| `bytes` | []byte | |
-| `list` | slice | Element type inferred or from schema |
-| `dict` | map | Key/elem types inferred or from schema |
+| `bytes`, `bytearray`, `memoryview` | []byte | |
+| `list` (or `tuple` in a slice slot) | slice | Element type inferred or from schema; an empty slice field is omitted, as Go does |
+| `dict` or any mapping | map | Key/elem types inferred or from schema; an empty map field is sent, as Go does |
 | `tuple` | array | Length from the tuple; what an array map key decodes to |
 | `GobStruct` / `FrozenGobStruct` | struct | Schema carried internally |
 | plain dict + Schema | struct | Schema provides type name and field types |
@@ -186,7 +186,7 @@ class GobStruct:
 
 ### Interface values
 
-Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set and `.go_name` holding the registered name the stream sent (`main.Point`, `*main.Point`). The encoder needs the concrete type's Go name; for a struct it uses the carried `go_name`, then the name `Encoder.register` gave the schema's name, then the bare schema name:
+Decoded as the inner concrete value. If the concrete value is a struct, it's a `GobStruct` with `.gob_type` set and `.go_name` holding the registered name the stream sent (`main.Point`, `*main.Point`). The encoder needs the concrete type's Go name; for a struct it uses the carried `go_name`, then the name `Encoder.register` gave the schema's definition (identical definitions share one type ID and one registration), then the bare schema name:
 
 ```python
 encoder.register("main.Point", PointSchema)

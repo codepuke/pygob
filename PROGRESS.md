@@ -81,7 +81,9 @@ Resolved: inside a key, a slice decodes to a `tuple` and a map to the new `Froze
 
 Go allows a slice or a map in a key struct through a pointer (`type PK struct{ N int; S *[]int }` is comparable), and gob flattens the pointer, so the key's field is a plain slice on the wire. pygob raises `GobDecodeError: map key holds a slice (type_id 65), which is not hashable; Go does not allow one either` (D4), and the last clause is wrong for pointers. A nil pointer decodes (to `None`, since `d5ddd30`). Repro: `go run` a program that encodes `s := []int{1}; map[PK]int{{N: 1, S: &s}: 1}` and pass the bytes to `pygob.decode`. Decoding it needs a hashable form for a slice or map inside a key (a tuple, a frozen mapping), which is a cross-port decision; at least the message should say "through a pointer".
 
-### 13. CLAUDE.md's tables predate round 4
+### 13. RESOLVED (lead, 2026-12-26) CLAUDE.md's tables predate round 4
+Resolved: the lead updated the decoded and encoding type tables and the interface-name order in CLAUDE.md.
+
 CLAUDE.md's "Encoding types" table says `list` is a slice and `dict` a map; slices also take tuples and maps any mapping now, `[]byte` takes `bytearray` and `memoryview`, `bool` and `int` no longer cross, and ints are range-checked. Its "Interface values" paragraph says the encoder uses "the name `Encoder.register` gave the schema's name"; it is the name registered for the schema's definition (S1). Its "Decoded types" table lacks `FrozenMap` and the tuple for a slice in a key. Left alone: CLAUDE.md is the lead's to edit; the docs and README say all of this.
 
 ### 14. RESOLVED (`9c676d7`) A surrogate-escaped interface name is written but not read back
