@@ -15,6 +15,38 @@ Go `int` or a Go `uint`, so `UInt` marks the unsigned ones.
 `UInt` subclasses `int`, so it behaves like an `int` everywhere else: arithmetic,
 comparison, and use as a dict key all work unchanged.
 
+## What each field takes
+
+Every value is checked against the Go kind of the field, element or map entry
+it goes in. A slot takes the Python types the decoder produces for that kind,
+plus a few conversions, range-checked:
+
+| Go kind | Takes |
+|---|---|
+| `bool` | `bool` only |
+| `int` (int64) | `int`, not `bool` (an `IntEnum` or `UInt` is fine), from -2**63 to 2**63-1 |
+| `uint` (uint64) | `int`, not `bool`, from 0 to 2**64-1 |
+| `float64` | `float`, or `int` (not `bool`) that a float can hold |
+| `complex128` | `complex`, `float` or `int` (not `bool`) |
+| `string` | `str` |
+| `[]byte` | `bytes`, `bytearray` or `memoryview` |
+| slice or array | `list` or `tuple`; an array of exactly its length |
+| map | `dict`, or any other mapping |
+| struct | `dict`, `GobStruct`, `FrozenGobStruct` or `@gobstruct` instance |
+
+Anything else is a `GobEncodeError` that names where the value is, the Go kind
+and the Python type, such as `Outer.Items[1].Y: Go int (int64) takes a Python
+int, got 'str'`. Python's `bool` is an `int`, but it is not taken for one (nor
+an `int` for a `bool`): the decoder never produces either, so it is almost
+always a mistake, as in `[True, 2]`. A struct's `dict` or `GobStruct` may hold
+only fields of its schema, so a misspelt key is an error rather than a field
+silently dropped, and a struct that carries its own schema, a `GobStruct` or
+an `@gobstruct` instance, must be of the field's type: its schema must produce
+the same definition as the field's (see
+[Types that share a name](#types-that-share-a-name)). An exception raised by
+your own code while encoding (a `SemanticType`'s converter, a codec) surfaces
+as `GobEncodeError` too, with the original as its `__cause__`.
+
 ## Three ways to describe a struct
 
 Go structs are typed on the wire, so the encoder needs to know the type name and

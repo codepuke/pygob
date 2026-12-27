@@ -157,9 +157,9 @@ def test_bare_value_in_an_interface_is_an_error():
 
 
 def test_value_must_match_wire_type():
-    with pytest.raises(GobEncodeError, match="int field requires an int"):
+    with pytest.raises(GobEncodeError, match=r"^\(int\): Go int \(int64\) takes a Python int, got 'str'"):
         pygob.encode(GobInterface("int", GOB_INT, "nope"))
-    with pytest.raises(GobEncodeError, match="struct field 'Point' requires"):
+    with pytest.raises(GobEncodeError, match=r"^\(main.Point\): Go struct 'Point' takes a dict"):
         pygob.encode(GobInterface("main.Point", POINT, 7))
 
 

@@ -149,7 +149,7 @@ Encoder(buf).encode(decoded)
 
 ## Scalar types
 
-Scalars encode and decode as native Python types. Use `UInt` to force unsigned integer encoding.
+Scalars encode and decode as native Python types. Use `UInt` to force unsigned integer encoding. Every value is checked against the Go kind it goes in: a `bool` field takes only a `bool`, an `int` field an `int` (not a `bool`) within int64, a struct a `dict` with no keys its schema lacks, and so on; anything else raises `GobEncodeError` naming where the value is (see [What each field takes](docs/02-encoding.md#what-each-field-takes)).
 
 ```python
 from pygob import encode, decode, UInt
@@ -616,14 +616,14 @@ gob.NewDecoder(bytes.NewReader(data)).Decode(&ns)
 
 | Go type | Python type (decoded) | Python type (encoded) |
 |---|---|---|
-| `int` | `int` | `int` |
-| `uint` | `int` | `UInt(n)` |
+| `int` | `int` | `int`, within int64 |
+| `uint` | `int` | `UInt(n)`, or an `int` in a `GOB_UINT` field, within uint64 |
 | `bool` | `bool` | `bool` |
 | `float64` | `float` | `float` |
 | `complex128` | `complex` | `complex` |
 | `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
-| `[]byte` | `bytes` | `bytes` |
-| `[]T` | `list` | `list` (with `elem_type` or schema) |
+| `[]byte` | `bytes` | `bytes`, `bytearray` or `memoryview` |
+| `[]T` | `list` | `list` or `tuple` (with `elem_type` or schema) |
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
 | `map[K]V` | `dict`; a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict+Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
@@ -645,7 +645,7 @@ A nil Go map (or a nil `*map[K]V`) and an empty one both decode to an empty `dic
 - **Distinct Go map keys can collapse into one.** A Go `map[interface{}]T` can hold keys that differ in Go but are equal in Python: `true`, `1` and `1.0` (Python's `True == 1 == 1.0`, with equal hashes), or `int(1)`, `int64(1)` and `uint(1)`, which all decode to the Python `int` 1. So do string keys that are not valid UTF-8, when decoded with `string_errors="replace"`. Such entries share one `dict` key, and the last one decoded wins. Decoded with `wrap_interfaces=True`, interface keys stay apart: each is a `GobInterface` holding its Go type's name.
 - **Strings that are not UTF-8 are an error by default.** A Go `string` may hold any bytes. Pass `string_errors="surrogateescape"` to `Decoder` or `decode()` to keep them (the encoder writes them back unchanged), or `string_errors="replace"` for U+FFFD.
 - **Map ordering.** Go map iteration order is random, so byte-level comparison of map-containing gob streams is not reliable. Decode and compare values instead.
-- **Arbitrary-precision integers.** Python `int` is unbounded; gob is bounded to 64-bit integers. Values exceeding 64 bits will decode correctly in Python but will not be accepted by a standard Go decoder.
+- **Integers are 64-bit on the wire.** Python `int` is unbounded; Go's are not. The encoder refuses an `int` outside int64 (uint64 for a `uint` field), since Go's decoder would; the decoder accepts a wider one from another writer, as a pygob extension.
 - **`time.Duration` decodes as `int`.** Go `time.Duration` is a plain `int64` (nanoseconds) on the wire, with no marshaler. When decoding Go-generated gob without a schema, Duration fields arrive as Python `int`. Use `pygob.codecs.duration_to_timedelta()` to convert. For encoding, annotate the schema field with `GOB_DURATION` (or use a `timedelta` annotation in a `@gobstruct` dataclass) and pygob handles the conversion automatically.
 - **Schema evolution.** Adding or removing struct fields is safe: unknown fields from Go are silently ignored; missing fields are filled with zero values. This is a gob protocol guarantee that pygob inherits automatically.
 
@@ -674,7 +674,7 @@ GobError (base)
 |---|---|
 | `GobDecodeError` | Truncated stream, unknown type ID, malformed data, a string that is not UTF-8 (with the default `string_errors="strict"`), nesting deeper than `max_depth` or Python's recursion limit, struct values that overdraw the zero-value budget (see [Limits](docs/03-decoding.md#limits)), a codec that rejects its bytes |
 | `EndOfStreamError` | `decode()` called after the last value of a cleanly ended stream |
-| `GobEncodeError` | A value of a type pygob cannot encode or cannot infer, a value that does not match its schema, a marshaler value with no codec, a value in an interface with no Go type name |
+| `GobEncodeError` | A value of a type pygob cannot encode or cannot infer, a value that does not match its schema or slot (a `bool` for an `int`, an integer outside 64 bits, a key its struct schema lacks), a marshaler value with no codec, a value in an interface with no Go type name, an exception from a converter or codec |
 
 ---
 

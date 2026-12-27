@@ -8,14 +8,14 @@ title: Type Mapping & Limitations
 
 | Go type | Python type (decoded) | Python type (encoded) |
 |---|---|---|
-| `int` | `int` | `int` |
-| `uint` | `int` | `UInt(n)` |
+| `int` | `int` | `int`, within int64 (see [What each field takes](02-encoding.md#what-each-field-takes)) |
+| `uint` | `int` | `UInt(n)`, or an `int` in a `GOB_UINT` field, within uint64 |
 | `bool` | `bool` | `bool` |
 | `float64` | `float` | `float` |
 | `complex128` | `complex` | `complex` |
 | `string` | `str` (see `string_errors` for bytes that are not UTF-8) | `str` |
-| `[]byte` | `bytes` | `bytes` |
-| `[]T` | `list` | `list` (with `elem_type` or schema) |
+| `[]byte` | `bytes` | `bytes`, `bytearray` or `memoryview` |
+| `[]T` | `list` | `list` or `tuple` (with `elem_type` or schema) |
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
 | `map[K]V` | `dict`; a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
@@ -69,9 +69,10 @@ a nil one from an empty one: Go leaves both out, and pygob leaves out `[]` and
 - **Map ordering is not stable.** Go map iteration order is random, so
   byte-level comparison of map-containing streams is meaningless. Compare
   decoded values.
-- **Arbitrary-precision integers.** Python's `int` is unbounded; gob is bounded
-  to 64 bits. Values wider than 64 bits round-trip within pygob but will not be
-  accepted by a standard Go decoder.
+- **Integers are 64-bit on the wire.** Python's `int` is unbounded; Go's are not.
+  The encoder refuses an `int` outside int64 (or uint64, for a `uint` field) with
+  `GobEncodeError`, since Go's decoder refuses one. The decoder accepts a wider
+  integer from a stream another writer produced, as a pygob extension.
 - **`time.Duration` decodes as `int`.** Nothing on the wire marks it; see
   [Custom & Named Types](07-custom-types.md#timeduration).
 - **Schema evolution is safe.** Unknown fields arriving from Go are ignored;

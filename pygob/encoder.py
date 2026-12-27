@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import reprlib
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 if TYPE_CHECKING:
     from pygob.codecs import Codec
 
 from pygob.codec import (
-    encode_bool,
     encode_bytes,
     encode_complex,
     encode_float,
@@ -414,24 +415,33 @@ class Encoder:
     ) -> None:
         """Encode a top-level value and write it to the stream.
 
-        When *schema* is provided, *value* must be a ``dict`` and is encoded as
-        a gob struct using that schema.  The type definition is emitted
-        automatically on first use (idempotent across calls).
+        When *schema* is provided, *value* is encoded as a gob struct using
+        that schema: a ``dict`` of its fields, or a ``GobStruct``,
+        ``FrozenGobStruct`` or ``@gobstruct`` instance of the same type.  The
+        type definition is emitted automatically on first use (idempotent
+        across calls).
 
         Without *schema*, the following types are supported:
 
         * Scalars: ``bool``, ``UInt``, ``int``, ``float``, ``complex``,
-          ``str``, ``bytes`` — singleton-wrapped.
+          ``str``, ``bytes`` (or ``bytearray``, ``memoryview``):
+          singleton-wrapped.
         * ``list`` → gob slice (default) or gob array when *array_length* is
           given.  Element type is inferred from the first element, or may be
           supplied via *elem_type* (required for empty lists).
         * ``tuple`` → gob array of its length, as a decoded array map key is.
-        * ``dict`` → gob map.  Key and element types are inferred from the
-          first entry, or may be supplied via *key_type* / *elem_type*
-          (both required for empty dicts).
+        * ``dict`` (or any other mapping) → gob map.  Key and element types
+          are inferred from the first entry, or may be supplied via
+          *key_type* / *elem_type* (both required for empty dicts).
         * ``GobStruct`` or ``@gobstruct`` dataclass — struct encoding.
         * ``GobInterface`` — a top-level interface value (type ID 8), as Go's
           ``Encode(&x)`` with ``x`` of type ``any`` writes one.
+
+        Every value is checked against the kind of its slot: a Go ``bool``
+        takes only a ``bool``, an ``int`` or ``uint`` an ``int`` (not a
+        ``bool``) within its 64-bit range, a struct a ``dict`` whose keys are
+        all fields of the schema, and so on (see the type mapping in the
+        docs).  The error names the slot.
 
         Args:
             value: The Python value to encode.
@@ -446,14 +456,36 @@ class Encoder:
                 have exactly *array_length* elements.
 
         Raises:
-            GobEncodeError: if *value* is not a supported type, mismatches
-                schema, or a collection type cannot be inferred.
+            GobEncodeError: if *value* is not a supported type, does not fit
+                its schema or slot, or a collection type cannot be inferred.
         """
-        if isinstance(value, GobEncoded) and schema is None:
+        try:
+            self._encode_top(value, schema, elem_type, key_type, array_length)
+        except GobEncodeError as exc:
+            _finish(exc)
+            raise
+
+    def _encode_top(
+        self,
+        value: object,
+        schema: Schema | None,
+        elem_type: FieldType | None,
+        key_type: FieldType | None,
+        array_length: int | None,
+    ) -> None:
+        """Encode a top-level value: the body of :meth:`encode`."""
+        if schema is not None:
+            if not isinstance(value, dict):
+                self._check_struct(value, schema)
+            type_id = self._emit_type_definition(schema)
+            self._emit_value(type_id, self._encode_struct_payload(value, schema))
+            return
+
+        if isinstance(value, GobEncoded):
             self.encode_gob_encoded(value, value.type_name)
             return
 
-        if isinstance(value, GobInterface) and schema is None:
+        if isinstance(value, GobInterface):
             # A top-level interface value, as Go's Encode(&x) with x of type
             # any writes it: interface type ID, singleton marker, the value.
             payload = bytearray(b"\x00")
@@ -461,44 +493,17 @@ class Encoder:
             self._emit_value(INTERFACE, payload)
             return
 
-        if isinstance(value, GobStructBase) and schema is None:
-            type_id = self._emit_type_definition(value.gob_schema)
-            self._emit_value(type_id, self._encode_struct_payload(value, value.gob_schema))
+        carried = _carried_schema(value)
+        if carried is not None:  # a GobStruct, FrozenGobStruct or @gobstruct instance
+            type_id = self._emit_type_definition(carried)
+            self._emit_value(type_id, self._encode_struct_payload(value, carried))
             return
 
-        # @gobstruct dataclass: schema is stored on the class as __gob_schema__
-        if dataclasses.is_dataclass(value) and not isinstance(value, type) and schema is None:
-            cls_schema = getattr(type(value), "__gob_schema__", None)
-            if cls_schema is not None:
-                type_id = self._emit_type_definition(cls_schema)
-                self._emit_value(type_id, self._encode_struct_payload(value, cls_schema))
-                return
-
-        if schema is not None:
-            if not isinstance(value, (dict, GobStructBase)):
-                raise GobEncodeError(
-                    f"struct encoding requires a dict or GobStruct, got {type(value).__name__!r}"
-                )
-            type_id = self._emit_type_definition(schema)
-            self._emit_value(type_id, self._encode_struct_payload(value, schema))
-            return
-
-        # bool must be checked before int (bool is a subclass of int).
-        # UInt must be checked before int.
-        if isinstance(value, bool):
-            self._emit_value(BOOL, b"\x00" + encode_bool(value))
-        elif isinstance(value, UInt):
-            self._emit_value(UINT, b"\x00" + encode_uint(int(value)))
-        elif isinstance(value, int):
-            self._emit_value(INT, b"\x00" + encode_int(value))
-        elif isinstance(value, float):
-            self._emit_value(FLOAT, b"\x00" + encode_float(value))
-        elif isinstance(value, complex):
-            self._emit_value(COMPLEX, b"\x00" + encode_complex(value))
-        elif isinstance(value, str):
-            self._emit_value(STRING, b"\x00" + encode_string(value))
-        elif isinstance(value, bytes):
-            self._emit_value(BYTES, b"\x00" + encode_bytes(value))
+        scalar = _infer_scalar(value)
+        if scalar is not None:
+            payload = bytearray(b"\x00")
+            self._put(value, scalar, payload)
+            self._emit_value(scalar, payload)
         elif isinstance(value, (list, tuple)):
             if isinstance(value, tuple) and array_length is None:
                 array_length = len(value)  # a tuple is an array, as a decoded array key is
@@ -514,11 +519,9 @@ class Encoder:
             else:
                 type_id = self._emit_slice_type_definition(elem_type_id)
             payload = bytearray(b"\x00")
-            payload += encode_uint(len(value))
-            for item in value:
-                self._put(item, resolved_elem, payload)
+            self._put_list(value, resolved_elem, payload)
             self._emit_value(type_id, payload)
-        elif isinstance(value, dict):
+        elif isinstance(value, Mapping):
             first_key = next(iter(value), None)
             resolved_key = key_type if key_type is not None else (
                 self._infer_field_desc(first_key) if value else None
@@ -535,10 +538,7 @@ class Encoder:
             elem_type_id_d = self._define(resolved_elem_d)
             type_id = self._emit_map_type_definition(key_type_id, elem_type_id_d)
             payload = bytearray(b"\x00")
-            payload += encode_uint(len(value))
-            for k, v in value.items():
-                self._put(k, resolved_key, payload)
-                self._put(v, resolved_elem_d, payload)
+            self._put_map(value, resolved_key, resolved_elem_d, payload)
             self._emit_value(type_id, payload)
         else:
             raise GobEncodeError(
@@ -557,7 +557,9 @@ class Encoder:
         (e.g. from a missing dict key) is always zero: a nil pointer, map or
         interface.  A slice is zero when it is empty (Go: ``Len() == 0``).  A
         map is sent even when empty, as Go sends one so that the receiver
-        can write to it, and an array or a struct is always sent.
+        can write to it, and an array or a struct is always sent.  A value
+        that is not of the field's kind is never zero, so that encoding it
+        raises: ``False`` in an ``int`` field is refused, not left out.
 
         Args:
             value: The field value to check.
@@ -568,24 +570,31 @@ class Encoder:
         """
         if value is None:
             return True
+        if type(field_desc) is int:
+            if field_desc == BOOL:
+                return value is False
+            if field_desc == STRING:
+                return isinstance(value, str) and not value
+            if field_desc == BYTES:
+                return isinstance(value, (bytes, bytearray, memoryview)) and not len(value)
+            if isinstance(value, bool):
+                return False
+            if field_desc in (INT, UINT):
+                return isinstance(value, int) and value == 0
+            if field_desc == FLOAT:
+                return isinstance(value, (int, float)) and value == 0
+            if field_desc == COMPLEX:
+                return isinstance(value, (int, float, complex)) and value == 0
+            return False
         if isinstance(field_desc, SliceOf):
             return isinstance(value, (list, tuple)) and not value
-        if isinstance(field_desc, (Schema, MapOf, ArrayOf, Marshaler)):
-            return False
         if isinstance(field_desc, SemanticType):
-            return bool(value == field_desc.zero)
-        if field_desc == BOOL:
-            return bool(value == False)  # noqa: E712 — intentional loose check
-        if field_desc in (INT, UINT):
-            return bool(value == 0)
-        if field_desc == FLOAT:
-            return bool(value == 0.0)
-        if field_desc == STRING:
-            return bool(value == "")
-        if field_desc == BYTES:
-            return bool(value == b"")
-        if field_desc == COMPLEX:
-            return bool(value == 0j)
+            try:
+                return bool(value == field_desc.zero)
+            except Exception as exc:
+                raise GobEncodeError(
+                    f"comparing {_short(value)} with its SemanticType's zero failed: {exc}"
+                ) from exc
         return False
 
     def _encode_field_value(self, value: Any, field_desc: FieldType) -> bytes:
@@ -605,121 +614,103 @@ class Encoder:
         Raises:
             GobEncodeError: for unsupported, unrecognised, or mismatched types.
         """
+        if type(field_desc) is int:
+            put_scalar = _SCALAR_WRITERS.get(field_desc)
+            if put_scalar is not None:
+                put_scalar(value, out)
+            elif field_desc == INTERFACE:
+                self._put_interface(value, out)
+            else:
+                raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
+            return
         if isinstance(field_desc, Schema):
-            if not isinstance(value, (dict, GobStructBase)) and not (
-                dataclasses.is_dataclass(value) and not isinstance(value, type)
-            ):
-                raise GobEncodeError(
-                    f"struct field {field_desc.name!r} requires a dict, GobStruct, or "
-                    f"@gobstruct dataclass, got {type(value).__name__!r}"
-                )
+            if not isinstance(value, dict):
+                self._check_struct(value, field_desc)
             self._put_struct(value, field_desc, out)
             return
         if isinstance(field_desc, SliceOf):
             if not isinstance(value, (list, tuple)):
-                raise GobEncodeError(
-                    f"slice field requires a list or tuple, got {type(value).__name__!r}"
-                )
-            elem_type = field_desc.elem_type
-            out += encode_uint(len(value))
-            for item in value:
-                self._put(item, elem_type, out)
+                raise _wrong("slice", "a list or tuple", value)
+            self._put_list(value, field_desc.elem_type, out)
             return
         if isinstance(field_desc, ArrayOf):
             if not isinstance(value, (list, tuple)):
-                raise GobEncodeError(
-                    f"array field requires a list or tuple, got {type(value).__name__!r}"
-                )
+                raise _wrong(f"array [{field_desc.length}]", "a list or tuple", value)
             if len(value) != field_desc.length:
                 raise GobEncodeError(
                     f"array of length {field_desc.length} needs exactly "
                     f"{field_desc.length} elements, got {len(value)}"
                 )
-            elem_type = field_desc.elem_type
-            out += encode_uint(len(value))
-            for item in value:
-                self._put(item, elem_type, out)
+            self._put_list(value, field_desc.elem_type, out)
             return
         if isinstance(field_desc, MapOf):
-            if not isinstance(value, dict):
-                raise GobEncodeError(
-                    f"map field requires a dict, got {type(value).__name__!r}"
-                )
-            key_type, val_type = field_desc.key_type, field_desc.val_type
-            out += encode_uint(len(value))
-            for k, v in value.items():
-                self._put(k, key_type, out)
-                self._put(v, val_type, out)
+            if not isinstance(value, Mapping):
+                raise _wrong("map", "a mapping such as a dict", value)
+            self._put_map(value, field_desc.key_type, field_desc.val_type, out)
             return
         if isinstance(field_desc, Marshaler):
             out += encode_bytes(self._marshal(value, field_desc))
             return
-        if field_desc == INTERFACE:
-            self._put_interface(value, out)
-            return
-        if field_desc == BOOL:
-            if not isinstance(value, (bool, int)):
-                raise GobEncodeError(
-                    f"bool field requires a bool or int value, got {type(value).__name__!r}"
-                )
-            out += encode_bool(bool(value))
-            return
-        if field_desc == INT:
-            if not isinstance(value, int):
-                raise GobEncodeError(
-                    f"int field requires an int value, got {type(value).__name__!r}"
-                )
-            out += encode_int(int(value))
-            return
-        if field_desc == UINT:
-            if not isinstance(value, int):
-                raise GobEncodeError(
-                    f"uint field requires an int value, got {type(value).__name__!r}"
-                )
-            if value < 0:
-                raise GobEncodeError(
-                    f"uint field requires a non-negative value, got {value!r}"
-                )
-            out += encode_uint(int(value))
-            return
-        if field_desc == FLOAT:
-            if not isinstance(value, (int, float)):
-                raise GobEncodeError(
-                    f"float field requires a numeric value, got {type(value).__name__!r}"
-                )
-            out += encode_float(float(value))
-            return
-        if field_desc == STRING:
-            if not isinstance(value, str):
-                raise GobEncodeError(
-                    f"string field requires a str value, got {type(value).__name__!r}"
-                )
-            out += encode_string(value)
-            return
-        if field_desc == BYTES:
-            if not isinstance(value, (bytes, bytearray)):
-                raise GobEncodeError(
-                    f"bytes field requires a bytes value, got {type(value).__name__!r}"
-                )
-            out += encode_bytes(bytes(value))
-            return
-        if field_desc == COMPLEX:
-            if not isinstance(value, (int, float, complex)):
-                raise GobEncodeError(
-                    f"complex field requires a numeric value, got {type(value).__name__!r}"
-                )
-            out += encode_complex(complex(value))
-            return
         if isinstance(field_desc, SemanticType):
             try:
                 wire_value = field_desc.encode(value)
+            except GobEncodeError:
+                raise
             except Exception as exc:
                 raise GobEncodeError(
-                    f"SemanticType encode failed for value {value!r}: {exc}"
+                    f"SemanticType encode failed for value {_short(value)}: {exc}"
                 ) from exc
             self._put(wire_value, field_desc.wire_type, out)
             return
         raise GobEncodeError(f"unsupported field type descriptor: {field_desc!r}")
+
+    def _put_list(self, value: list[Any] | tuple[Any, ...], elem_type: FieldType, out: bytearray) -> None:
+        """Append a slice's or an array's count and elements to *out*."""
+        out += encode_uint(len(value))
+        index = 0
+        try:
+            for index, item in enumerate(value):
+                self._put(item, elem_type, out)
+        except GobEncodeError as exc:
+            _locate(exc, ("index", index))
+            raise
+
+    def _put_map(
+        self, value: Mapping[Any, Any], key_type: FieldType, val_type: FieldType, out: bytearray
+    ) -> None:
+        """Append a map's count and entries to *out*."""
+        out += encode_uint(len(value))
+        for k, v in value.items():
+            try:
+                self._put(k, key_type, out)
+            except GobEncodeError as exc:
+                _locate(exc, ("key", k))
+                raise
+            try:
+                self._put(v, val_type, out)
+            except GobEncodeError as exc:
+                _locate(exc, ("value", k))
+                raise
+
+    def _check_struct(self, value: Any, schema: Schema) -> None:
+        """Check that *value*, which is not a dict, can be a struct of *schema*.
+
+        A ``GobStruct``, ``FrozenGobStruct`` or ``@gobstruct`` instance
+        carries its own schema, which must describe the same type as
+        *schema* (see :meth:`_representative`).
+        """
+        carried = _carried_schema(value)
+        if carried is None:
+            raise _wrong(
+                f"struct {schema.name!r}",
+                "a dict, GobStruct, FrozenGobStruct or @gobstruct instance",
+                value,
+            )
+        if carried is not schema and self._representative(carried) is not self._representative(schema):
+            raise GobEncodeError(
+                f"Go struct {schema.name!r} cannot take a {type(value).__name__} of "
+                f"another type: its schema is {_short(carried)}"
+            )
 
     def _encode_struct_payload(self, value: Any, schema: Schema) -> bytes:
         """Return a struct value's field sequence; see :meth:`_put_struct`."""
@@ -731,21 +722,59 @@ class Encoder:
         """Append a struct value, as a delta-encoded field sequence, to *out*.
 
         Fields with zero values are omitted.  The sequence is terminated with
-        a single ``0x00`` byte per the gob struct encoding protocol.
+        a single ``0x00`` byte per the gob struct encoding protocol.  A dict
+        or a ``GobStruct`` may hold only fields of *schema*: a key it lacks
+        is an error, not a field to drop.
 
         Args:
             value: A dict, ``GobStruct``, or ``@gobstruct`` dataclass.
             schema: The Schema describing the struct's fields and types.
             out: The buffer to append to.
         """
-        prev_field = -1
-        for field_index, (field_name, field_desc) in enumerate(schema.fields.items()):
-            field_value = value.get(field_name) if isinstance(value, dict) else getattr(value, field_name, None)
-            if self._is_zero_value(field_value, field_desc):
-                continue
-            out += encode_uint(field_index - prev_field)
-            self._put(field_value, field_desc, out)
-            prev_field = field_index
+        fields = schema.fields
+        prev = -1
+        name = ""
+        if isinstance(value, (dict, GobStructBase)):
+            get = value.get
+            present = 0
+            try:
+                for index, (name, desc) in enumerate(fields.items()):
+                    field_value = get(name, _MISSING)
+                    if field_value is _MISSING:
+                        continue
+                    present += 1
+                    if self._is_zero_value(field_value, desc):
+                        continue
+                    out += encode_uint(index - prev)
+                    self._put(field_value, desc, out)
+                    prev = index
+            except GobEncodeError as exc:
+                _locate(exc, ("field", schema.name, name))
+                raise
+            if present != len(value):
+                unknown = [k for k in value if k not in fields]
+                raise GobEncodeError(
+                    f"struct {schema.name!r} has no field"
+                    f"{'s' if len(unknown) > 1 else ''} "
+                    f"{', '.join(_short(k) for k in unknown[:5])}"
+                    f"{', ...' if len(unknown) > 5 else ''} "
+                    + (f"(its fields: {', '.join(fields)})" if fields else "(it has no fields)")
+                )
+        else:  # an @gobstruct instance: its fields are its class's
+            try:
+                for index, (name, desc) in enumerate(fields.items()):
+                    try:
+                        field_value = getattr(value, name, None)
+                    except Exception as exc:
+                        raise GobEncodeError(f"reading the field failed: {exc}") from exc
+                    if self._is_zero_value(field_value, desc):
+                        continue
+                    out += encode_uint(index - prev)
+                    self._put(field_value, desc, out)
+                    prev = index
+            except GobEncodeError as exc:
+                _locate(exc, ("field", schema.name, name))
+                raise
         out += b"\x00"  # struct terminator
 
     def _put_interface(self, value: Any, out: bytearray) -> None:
@@ -765,7 +794,7 @@ class Encoder:
 
         A struct goes in under the first name it has of: its ``go_name``
         (set by the decoder on a struct that came out of an interface), the
-        name :meth:`register` gave its schema's name, and the schema's bare
+        name :meth:`register` gave its schema's type, and the schema's bare
         name.  The bare name is what Go's ``gob.RegisterName("Point", ...)``
         registers; ``gob.Register(Point{})`` registers ``main.Point``.
 
@@ -787,38 +816,30 @@ class Encoder:
         if isinstance(value, GobInterface):
             desc = value.wire_type
             go_name = value.go_name
-            concrete_type_id = self._define(desc)
-            if isinstance(desc, Schema):
-                self._put(value.value, desc, body)
-            else:
-                # As at the top level, a value that is not a struct is sent as
-                # a singleton: field delta 0, then the value, zero or not.
-                body += b"\x00"
-                self._put(value.value, desc, body)
+            try:
+                concrete_type_id = self._define(desc)
+                if isinstance(desc, Schema):
+                    self._put(value.value, desc, body)
+                else:
+                    # As at the top level, a value that is not a struct is sent as
+                    # a singleton: field delta 0, then the value, zero or not.
+                    body += b"\x00"
+                    self._put(value.value, desc, body)
+            except GobEncodeError as exc:
+                _locate(exc, ("iface", go_name))
+                raise
         else:
-            carried = None
-            if isinstance(value, GobStructBase):
-                schema = value.gob_schema
-                carried = value.go_name
-            elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-                cls_schema = getattr(type(value), "__gob_schema__", None)
-                if cls_schema is None:
-                    raise GobEncodeError(
-                        "@gobstruct dataclass has no __gob_schema__; use the @gobstruct decorator"
-                    )
-                schema = cls_schema
-            else:
+            schema = _carried_schema(value)
+            if schema is None:
                 raise GobEncodeError(
                     f"interface value must be a GobInterface, a GobStruct or a @gobstruct "
                     f"dataclass, got {type(value).__name__!r}; wrap it with its Go type, "
                     f"such as GobInterface('int', GOB_INT, 42)"
                 )
-
-            go_name = carried or ""
-            if not go_name:
-                go_name = self._interface_registry.get(
-                    id(self._representative(schema)), schema.name
-                )
+            carried = value.go_name if isinstance(value, GobStructBase) else None
+            go_name = carried or self._interface_registry.get(
+                id(self._representative(schema)), schema.name
+            )
             if not go_name:
                 raise GobEncodeError(
                     "a struct with no type name cannot go in an interface; wrap it "
@@ -826,7 +847,11 @@ class Encoder:
                     "GobInterface('main.Point', schema, value)"
                 )
             concrete_type_id = self._emit_type_definition(schema)
-            self._put_struct(value, schema, body)
+            try:
+                self._put_struct(value, schema, body)
+            except GobEncodeError as exc:
+                _locate(exc, ("iface", go_name))
+                raise
         out += encode_string(go_name)
         out += encode_int(concrete_type_id)
         out += encode_uint(len(body))
@@ -849,24 +874,13 @@ class Encoder:
         Raises:
             GobEncodeError: if no mapping exists for the value's type.
         """
-        if isinstance(value, bool):
-            return BOOL
-        if isinstance(value, UInt):
-            return UINT
-        if isinstance(value, int):
-            return INT
-        if isinstance(value, float):
-            return FLOAT
-        if isinstance(value, complex):
-            return COMPLEX
-        if isinstance(value, str):
-            return STRING
-        if isinstance(value, bytes):
-            return BYTES
-        raise GobEncodeError(
-            f"cannot infer gob type for {type(value).__name__!r}; "
-            "pass elem_type= or key_type= explicitly"
-        )
+        scalar = _infer_scalar(value)
+        if scalar is None:
+            raise GobEncodeError(
+                f"cannot infer gob type for {type(value).__name__!r}; "
+                "pass elem_type= or key_type= explicitly"
+            )
+        return scalar
 
     def _infer_field_desc(self, value: Any) -> FieldType:
         """Infer a field descriptor for *value*.
@@ -887,8 +901,9 @@ class Encoder:
         Raises:
             GobEncodeError: if no mapping exists for the value's type.
         """
-        if isinstance(value, GobStructBase):
-            return value.gob_schema
+        carried = _carried_schema(value)
+        if carried is not None:
+            return carried
         if isinstance(value, GobEncoded):
             return Marshaler(value.type_name, value.kind)
         if isinstance(value, GobInterface):
@@ -900,10 +915,6 @@ class Encoder:
                     "or elem_type= explicitly"
                 )
             return ArrayOf(self._infer_field_desc(value[0]), len(value))
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            cls_schema = getattr(type(value), "__gob_schema__", None)
-            if isinstance(cls_schema, Schema):
-                return cls_schema
         return self._infer_type_id(value)
 
     def _resolve_elem_type(
@@ -1160,3 +1171,191 @@ class Encoder:
         result += encode_uint(1) + encode_int(type_id)  # delta=1 → field 1 (Id)
         result += encode_uint(0)                         # struct terminator
         return result
+
+
+# ---------------------------------------------------------------------------
+# Scalar values, checked against their wire kind
+# ---------------------------------------------------------------------------
+
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+_UINT64_MAX = (1 << 64) - 1
+
+# A struct field a dict or GobStruct does not hold.
+_MISSING = object()
+
+_SHORT = reprlib.Repr()
+_SHORT.maxstring = 60
+_SHORT.maxother = 80
+
+
+def _short(value: object) -> str:
+    """Return a bounded repr of *value*, for an error message."""
+    return _SHORT.repr(value)
+
+
+def _type_name(value: object) -> str:
+    return "None" if value is None else repr(type(value).__name__)
+
+
+def _wrong(kind: str, takes: str, value: object) -> GobEncodeError:
+    """The error for a value of the wrong Python type in a slot of Go kind *kind*."""
+    return GobEncodeError(f"Go {kind} takes {takes}, got {_type_name(value)}")
+
+
+def _put_bool(value: Any, out: bytearray) -> None:
+    if value is True:
+        out += b"\x01"
+    elif value is False:
+        out += b"\x00"
+    else:
+        raise _wrong("bool", "a Python bool", value)
+
+
+def _put_int(value: Any, out: bytearray) -> None:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise _wrong("int (int64)", "a Python int", value)
+    if not _INT64_MIN <= value <= _INT64_MAX:
+        raise GobEncodeError(
+            f"Go int (int64) holds {_INT64_MIN} to {_INT64_MAX}, got {_short(value)}"
+        )
+    out += encode_int(int(value))
+
+
+def _put_uint(value: Any, out: bytearray) -> None:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise _wrong("uint (uint64)", "a Python int", value)
+    if not 0 <= value <= _UINT64_MAX:
+        raise GobEncodeError(
+            f"Go uint (uint64) holds 0 to {_UINT64_MAX}, got {_short(value)}"
+        )
+    out += encode_uint(int(value))
+
+
+def _to_float(value: Any, kind: str) -> float:
+    """Return int or float *value* as a float, or raise for one too large."""
+    try:
+        return float(value)
+    except OverflowError:
+        raise GobEncodeError(
+            f"Go {kind} cannot hold the int {_short(value)}: it is too large"
+        ) from None
+
+
+def _put_float(value: Any, out: bytearray) -> None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise _wrong("float64", "a Python float or int", value)
+    out += encode_float(_to_float(value, "float64"))
+
+
+def _put_complex(value: Any, out: bytearray) -> None:
+    if isinstance(value, complex):
+        out += encode_complex(value)
+        return
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise _wrong("complex128", "a Python complex, float or int", value)
+    out += encode_complex(complex(_to_float(value, "complex128")))
+
+
+def _put_string(value: Any, out: bytearray) -> None:
+    if not isinstance(value, str):
+        raise _wrong("string", "a Python str", value)
+    out += encode_string(value)
+
+
+def _put_bytes(value: Any, out: bytearray) -> None:
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise _wrong("[]byte", "bytes, bytearray or memoryview", value)
+    out += encode_bytes(bytes(value))
+
+
+_SCALAR_WRITERS: dict[int, Callable[[Any, bytearray], None]] = {
+    BOOL: _put_bool,
+    INT: _put_int,
+    UINT: _put_uint,
+    FLOAT: _put_float,
+    COMPLEX: _put_complex,
+    STRING: _put_string,
+    BYTES: _put_bytes,
+}
+
+
+def _infer_scalar(value: object) -> int | None:
+    """Return the wire type a scalar Python value encodes as, or ``None``."""
+    if isinstance(value, bool):
+        return BOOL
+    if isinstance(value, UInt):
+        return UINT
+    if isinstance(value, int):
+        return INT
+    if isinstance(value, float):
+        return FLOAT
+    if isinstance(value, complex):
+        return COMPLEX
+    if isinstance(value, str):
+        return STRING
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return BYTES
+    return None
+
+
+def _carried_schema(value: object) -> Schema | None:
+    """Return the schema a struct value carries, or ``None`` if it carries none.
+
+    A ``GobStruct`` or ``FrozenGobStruct`` carries its ``gob_schema``, and an
+    instance of an ``@gobstruct`` class its class's schema.
+    """
+    if isinstance(value, GobStructBase):
+        return value.gob_schema
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        schema = getattr(type(value), "__gob_schema__", None)
+        if isinstance(schema, Schema):
+            return schema
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Where in a value an encode error is
+# ---------------------------------------------------------------------------
+
+#: A path longer than this many steps is shown with its middle left out.
+_PATH_SHOWN = 24
+
+
+def _locate(exc: GobEncodeError, step: tuple[Any, ...]) -> None:
+    """Note, as *exc* leaves a struct field, element, map entry or interface, where it was.
+
+    The steps collect innermost first, a list append each, and
+    :func:`_finish` writes them into the message once, at the top.
+    """
+    exc.__dict__.setdefault("_pygob_path", []).append(step)
+
+
+def _finish(exc: GobEncodeError) -> None:
+    """Prefix *exc*'s message with the path :func:`_locate` collected, if any."""
+    steps = exc.__dict__.pop("_pygob_path", None)
+    if not steps:
+        return
+    steps.reverse()
+    if len(steps) > _PATH_SHOWN:
+        half = _PATH_SHOWN // 2
+        shown = steps[:half] + [("elided", len(steps) - 2 * half)] + steps[-half:]
+    else:
+        shown = steps
+    parts: list[str] = []
+    for step in shown:
+        kind = step[0]
+        if kind == "field":
+            parts.append(f".{step[2]}" if parts else f"{step[1] or 'struct'}.{step[2]}")
+        elif kind == "index":
+            parts.append(f"[{step[1]}]")
+        elif kind == "value":
+            parts.append(f"[{_short(step[1])}]")
+        elif kind == "key":
+            parts.append(f" (key {_short(step[1])})")
+        elif kind == "iface":
+            parts.append(f" ({step[1]})")
+        else:
+            parts.append(f" ... {step[1]} more steps ...")
+    message = exc.args[0] if exc.args else ""
+    exc.args = (f"{''.join(parts).lstrip()}: {message}", *exc.args[1:])

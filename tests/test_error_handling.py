@@ -282,7 +282,7 @@ def test_type_mismatch_uint_field_negative():
     schema = Schema("T", X=UINT)
     buf = io.BytesIO()
     enc = Encoder(buf)
-    with pytest.raises(GobEncodeError, match="non-negative"):
+    with pytest.raises(GobEncodeError, match=r"T.X: Go uint \(uint64\) holds 0 to"):
         enc.encode({"X": -1}, schema=schema)
 
 
@@ -337,7 +337,7 @@ def test_type_mismatch_nested_struct_field_scalar():
     outer_schema = Schema("Outer", Child=inner_schema)
     buf = io.BytesIO()
     enc = Encoder(buf)
-    with pytest.raises(GobEncodeError, match="struct field"):
+    with pytest.raises(GobEncodeError, match="Outer.Child: Go struct 'Inner' takes a dict"):
         enc.encode({"Child": 42}, schema=outer_schema)
 
 
@@ -347,7 +347,7 @@ def test_type_mismatch_nested_struct_field_string():
     outer_schema = Schema("Outer", Child=inner_schema)
     buf = io.BytesIO()
     enc = Encoder(buf)
-    with pytest.raises(GobEncodeError, match="struct field"):
+    with pytest.raises(GobEncodeError, match="Outer.Child: Go struct 'Inner' takes a dict"):
         enc.encode({"Child": "not-a-struct"}, schema=outer_schema)
 
 
@@ -413,14 +413,15 @@ def test_encode_interface_field_unnamed_struct_raises():
 # ---------------------------------------------------------------------------
 
 
-def test_valid_int_field_with_bool():
-    """A bool value (True/False) is accepted for an int field (bool is int in Python)."""
+def test_int_field_refuses_bool():
+    """A bool is not taken for an int field, though Python's bool is an int:
+    the decoder never produces one there, so it is almost always a mistake."""
     schema = Schema("T", X=INT)
     buf = io.BytesIO()
     enc = Encoder(buf)
-    enc.encode({"X": True}, schema=schema)  # True == 1
-    result = Decoder(io.BytesIO(buf.getvalue())).decode()
-    assert result["X"] == 1
+    for flag in (True, False):
+        with pytest.raises(GobEncodeError, match=r"T.X: Go int \(int64\) takes a Python int, got 'bool'"):
+            enc.encode({"X": flag}, schema=schema)
 
 
 def test_valid_float_field_with_int():

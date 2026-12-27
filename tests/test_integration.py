@@ -291,8 +291,6 @@ ROUND_TRIP_CASES = [
     _rt("rt_bytes", b"hello", _simple(b"hello")),
     _rt("rt_bytes_empty", b"", _simple(b"")),
     # --- edge cases: very large integers ---
-    _rt("rt_int_very_large", 1 << 100, _simple(1 << 100)),
-    _rt("rt_int_very_negative", -(1 << 100), _simple(-(1 << 100))),
     # --- edge cases: Unicode strings ---
     _rt("rt_string_unicode", "日本語テスト 🎉", _simple("日本語テスト 🎉")),
     _rt("rt_string_null_bytes", "abc\x00def", _simple("abc\x00def")),
@@ -513,16 +511,17 @@ def test_edge_zero_valued_struct_fields() -> None:
     assert result["Y"] == 0
 
 
-def test_edge_very_large_integer() -> None:
-    """Integers larger than 2**64 encode and decode correctly."""
-    huge = 2**200 + 12345
-    assert pygob.decode(pygob.encode(huge)) == huge
+@pytest.mark.parametrize("huge", [2**200 + 12345, -(2**200 + 99999), 1 << 63, -(1 << 63) - 1])
+def test_edge_integer_wider_than_64_bits(huge: int) -> None:
+    """An integer that does not fit in Go's int64 is refused by the encoder,
+    since Go's decoder refuses it. The decoder still accepts one, as a
+    pygob extension, from a stream another writer produced."""
+    from pygob.codec import encode_int, encode_uint
 
-
-def test_edge_very_negative_integer() -> None:
-    """Very negative integers encode and decode correctly."""
-    huge_neg = -(2**200 + 99999)
-    assert pygob.decode(pygob.encode(huge_neg)) == huge_neg
+    with pytest.raises(pygob.GobEncodeError, match=r"Go int \(int64\) holds"):
+        pygob.encode(huge)
+    message = encode_int(GOB_INT) + b"\x00" + encode_int(huge)
+    assert pygob.decode(encode_uint(len(message)) + message) == huge
 
 
 def test_edge_unicode_string() -> None:
