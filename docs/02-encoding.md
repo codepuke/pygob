@@ -203,3 +203,17 @@ not a pygob optimisation; the decoder fills the field back in.
 The practical consequence is that a struct where every field is zero encodes to
 just its type definition and a terminator. It also means byte-length is not a
 reliable proxy for "did my data get encoded".
+
+What counts as zero depends on the field's kind, as in Go's encoder:
+
+| Field | Left out when it is |
+|---|---|
+| a number, `bool`, string or `bytes` | zero, `False`, `""` or empty |
+| a slice (`SliceOf`) | `None`, or an empty `list` or `tuple`, as Go leaves out a nil or empty slice |
+| a map (`MapOf`) | `None` only: Go sends an empty map, so the receiver can write to it |
+| an array (`ArrayOf`) or a struct | `None` only, a nil pointer: Go sends every array and struct, zeros included |
+| an interface | `None`, a nil interface |
+| a marshaler (`Marshaler`) | `None` |
+
+The decoder fills absent fields back in: an absent slice is `[]`, an absent
+map `{}`, and an absent array, struct, interface or marshaler `None`.

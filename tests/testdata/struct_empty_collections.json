@@ -1,0 +1,11 @@
+{
+  "checked_by": "tests/test_omitted_fields.py",
+  "type": "custom",
+  "value": {
+    "E_nil": false,
+    "N_nil": true,
+    "S_nil": true,
+    "T_nil": true,
+    "X": 1
+  }
+}

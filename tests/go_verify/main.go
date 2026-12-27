@@ -195,6 +195,22 @@ type Pong struct {
 	Ping *Ping
 }
 
+// Maps holds an empty map, a nil map, an empty slice and a nil slice (as in
+// generate_testdata.go).
+type Maps struct {
+	E map[string]int
+	N map[string]int
+	S []int
+	T []int
+	X int
+}
+
+// mapsView renders a Maps as JSON-ready data: which of its collections are
+// nil, and X. It matches mapsView in generate_testdata.go.
+func mapsView(m Maps) map[string]interface{} {
+	return map[string]interface{}{"E_nil": m.E == nil, "N_nil": m.N == nil, "S_nil": m.S == nil, "T_nil": m.T == nil, "X": m.X}
+}
+
 // --- Struct types that share a bare name (as in generate_testdata.go) ---
 
 // SameName holds two types named Point, of different shapes.
@@ -654,6 +670,15 @@ func run(testName string, data []byte) {
 
 	case "sameshape":
 		decodeSeqWith(data, typedTree, new(SameShape), new(Box), new(Box))
+
+	// --- Empty and nil collections: which fields Go reads as nil ---
+	case "struct_empty_collections":
+		v, err := decode[Maps](data)
+		if err != nil {
+			writeErr(err.Error())
+			return
+		}
+		writeOK(mapsView(v))
 
 	case "point_map":
 		decodeSeq(data, new(PointMap))

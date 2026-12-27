@@ -553,7 +553,11 @@ class Encoder:
         """Return True if *value* is the gob zero value for *field_desc*.
 
         Zero-valued fields are omitted from the encoded struct per the gob
-        protocol.  ``None`` (e.g. from a missing dict key) is always zero.
+        protocol, which decides per kind, as Go's encoder does.  ``None``
+        (e.g. from a missing dict key) is always zero: a nil pointer, map or
+        interface.  A slice is zero when it is empty (Go: ``Len() == 0``).  A
+        map is sent even when empty, as Go sends one so that the receiver
+        can write to it, and an array or a struct is always sent.
 
         Args:
             value: The field value to check.
@@ -564,7 +568,9 @@ class Encoder:
         """
         if value is None:
             return True
-        if isinstance(field_desc, (Schema, SliceOf, MapOf, ArrayOf, Marshaler)):
+        if isinstance(field_desc, SliceOf):
+            return isinstance(value, (list, tuple)) and not value
+        if isinstance(field_desc, (Schema, MapOf, ArrayOf, Marshaler)):
             return False
         if isinstance(field_desc, SemanticType):
             return bool(value == field_desc.zero)
@@ -610,9 +616,9 @@ class Encoder:
             self._put_struct(value, field_desc, out)
             return
         if isinstance(field_desc, SliceOf):
-            if not isinstance(value, list):
+            if not isinstance(value, (list, tuple)):
                 raise GobEncodeError(
-                    f"slice field requires a list, got {type(value).__name__!r}"
+                    f"slice field requires a list or tuple, got {type(value).__name__!r}"
                 )
             elem_type = field_desc.elem_type
             out += encode_uint(len(value))

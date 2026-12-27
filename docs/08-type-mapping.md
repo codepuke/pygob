@@ -17,7 +17,7 @@ title: Type Mapping & Limitations
 | `[]byte` | `bytes` | `bytes` |
 | `[]T` | `list` | `list` (with `elem_type` or schema) |
 | `[N]T` | `list` of N elements (`tuple` as a map key); an absent field (Go omits only a nil `*[N]T`) decodes to `None`, like an absent struct field | `list` (with `array_length`), or `tuple`, of exactly N elements |
-| `map[K]V` | `dict` | `dict` (with `key_type`/`elem_type` or schema) |
+| `map[K]V` | `dict`; a nil map and an empty one both decode to `{}` (see below) | `dict` (with `key_type`/`elem_type` or schema); `None` in a field is a nil map |
 | `struct` | `GobStruct` (`FrozenGobStruct` as a map key) | `dict` + `Schema`, `GobStruct`, `FrozenGobStruct`, or `@gobstruct` dataclass |
 | `interface{}` | inner value (a struct keeps its `go_name`), or with `wrap_interfaces=True` a `GobInterface(go_name, wire_type, value)` | `GobInterface(go_name, wire_type, value)`, or a struct; see [Interface Values](06-interfaces.md) |
 | `GobEncoder` / `BinaryMarshaler` / `TextMarshaler` | `GobEncoded(name, bytes, kind)`, or a custom type with a codec | `GobEncoded`, or a codec's type in a `Marshaler(name, kind)` field or via `encode_gob_encoded()` |
@@ -25,6 +25,14 @@ title: Type Mapping & Limitations
 | `uuid.UUID` (with `DEFAULT_CODECS`) | `uuid.UUID` | `uuid.UUID` in a `Marshaler("UUID", "binary")` field, or `encode_gob_encoded(u, "UUID")` |
 | `time.Duration` | `int` (nanoseconds) | `timedelta` with `GOB_DURATION` in the schema |
 | named primitive (e.g. `type Status string`) | underlying primitive | custom Python type via `SemanticType` |
+
+A nil Go map (or a nil `*map[K]V`) and an empty one both decode to an empty
+`dict`, and an empty `dict` re-encodes as an empty map, so Go reads a non-nil
+map back. Set the field to `None` to send Go a nil map. This loses only in the
+safe direction: a Go program can write to the map it gets back, which it could
+not do to a nil one. A slice is different only in that gob itself cannot tell
+a nil one from an empty one: Go leaves both out, and pygob leaves out `[]` and
+`()` the same way.
 
 ## Limitations
 

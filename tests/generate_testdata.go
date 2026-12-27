@@ -183,6 +183,25 @@ type PK struct {
 	M *map[string]int
 }
 
+// --- Empty and nil collections in struct fields ---
+
+// Maps holds an empty map, a nil map, an empty slice and a nil slice. Go
+// sends an empty map (count 0) but omits a nil one, and omits a slice of
+// either kind, so only E arrives, with X.
+type Maps struct {
+	E map[string]int
+	N map[string]int
+	S []int
+	T []int
+	X int
+}
+
+// mapsView renders a Maps as JSON-ready data: which of its collections are
+// nil, and X. It matches mapsView in go_verify.
+func mapsView(m Maps) J {
+	return J{"E_nil": m.E == nil, "N_nil": m.N == nil, "S_nil": m.S == nil, "T_nil": m.T == nil, "X": m.X}
+}
+
 // --- Struct types that share a bare name ---
 // gob names a struct type by its bare name, so a.Point and b.Point both
 // travel as "Point", with distinct type IDs.
@@ -748,6 +767,15 @@ func main() {
 	genTypedStream(dir, "sameshape", sameNameTests,
 		SameShape{A: a.Same{X: 1}, B: b.Same{X: 2}, M: map[a.Same]b.Same{{X: 3}: {X: 4}}},
 		Box{V: a.Same{X: 5}}, Box{V: b.Same{X: 6}})
+
+	// --- Empty and nil collections in struct fields: the sidecar says
+	// which of them Go reads back as nil ---
+	var mapsBuf bytes.Buffer
+	must(gob.NewEncoder(&mapsBuf).Encode(Maps{E: map[string]int{}, S: []int{}, X: 1}))
+	var maps Maps
+	must(gob.NewDecoder(bytes.NewReader(mapsBuf.Bytes())).Decode(&maps))
+	write(dir, "struct_empty_collections", mapsBuf.Bytes(),
+		J{"type": "custom", "checked_by": "tests/test_omitted_fields.py", "value": mapsView(maps)})
 
 	fmt.Println("Done generating test data.")
 }
