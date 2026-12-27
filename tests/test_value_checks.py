@@ -250,3 +250,28 @@ def test_user_code_errors_are_encode_errors():
     with pytest.raises(GobEncodeError, match="S.V: SemanticType encode failed") as info:
         _field(failing, 3)
     assert isinstance(info.value.__cause__, KeyError)
+
+
+def test_new_forms_reach_go(go_verify):
+    """A bytearray or memoryview for []byte, a mapping that is not a dict for
+    a map, and a tuple for a slice write the same bytes as bytes, dict and
+    list, and Go reads them."""
+    assert pygob.encode(bytearray(b"hi")) == pygob.encode(memoryview(b"hi")) == pygob.encode(b"hi")
+    result = go_verify("scalar_bytes", pygob.encode(bytearray(b"hi")))
+    assert result["ok"] is True, result.get("error")
+
+    proxy = types.MappingProxyType({"a": 1, "b": 2})
+    assert pygob.decode(pygob.encode(proxy)) == {"a": 1, "b": 2}
+    result = go_verify("map_string_int", pygob.encode(proxy))
+    assert result == {"ok": True, "value": {"a": 1, "b": 2}}
+
+    tree = Schema("Tree", Name=GOB_STRING)
+    tree.fields["Kids"] = SliceOf(tree)
+    leaf = GobStruct("Tree", tree, Name="leaf", Kids=())
+    root = GobStruct("Tree", tree, Name="root", Kids=(leaf, leaf))
+    data = pygob.encode(root)
+    assert data == pygob.encode(GobStruct("Tree", tree, Name="root", Kids=[GobStruct("Tree", tree, Name="leaf", Kids=[])] * 2))
+    result = go_verify("tree_stream", data)
+    assert result["ok"] is True, result.get("error")
+    kid = {"$type": "Tree", "Name": "leaf", "Kids": []}
+    assert result["value"] == [{"$type": "Tree", "Name": "root", "Kids": [kid, kid]}]
