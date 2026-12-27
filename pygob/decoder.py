@@ -643,7 +643,8 @@ class Decoder:
             )
         go_name = _utf8(cur.read_raw(name_len), "interface type name")
         concrete_id = self._decode_type_sequence(cur, in_interface=True)
-        if self._wrap_interfaces and concrete_id == INTERFACE:
+        if concrete_id == INTERFACE:
+            # Every type Go registers is concrete, so Go refuses this too.
             raise GobDecodeError(
                 f"interface value {go_name!r} has an interface as its concrete type"
             )

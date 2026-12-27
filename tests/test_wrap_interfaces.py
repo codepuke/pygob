@@ -278,8 +278,17 @@ def _interface_holding_an_interface() -> bytes:
     return encode_uint(len(body)) + body
 
 
-def test_interface_as_concrete_type_is_an_error_when_wrapping():
-    data = _interface_holding_an_interface()
-    assert pygob.decode(data) is None  # unwrapped, as before
+# Go's checked bytes: a top-level interface named "main.X" whose concrete type
+# ID is 8. Go refuses them even with main.X registered ("want struct type
+# main.X; got non-struct"): every registered type is concrete.
+X1 = bytes.fromhex("0d1000066d61696e2e5810020000")
+
+
+@pytest.mark.parametrize("data", [_interface_holding_an_interface(), X1], ids=["nil-inside", "x1"])
+@pytest.mark.parametrize("wrap", [False, True], ids=["plain", "wrap_interfaces"])
+def test_interface_as_concrete_type_is_an_error(data, wrap):
+    """An interface whose concrete type is the interface type itself is a
+    GobDecodeError, wrapped or not, as Go refuses it; unwrapped, it used to
+    decode to None."""
     with pytest.raises(GobDecodeError, match="has an interface as its concrete type"):
-        pygob.decode(data, wrap_interfaces=True)
+        pygob.decode(data, wrap_interfaces=wrap)
