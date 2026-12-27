@@ -180,6 +180,9 @@ attached to the GitHub release.
   set by hand is sent where Go would omit it.
 - A collection that contains itself is identified by its descriptor object,
   so build one descriptor per such Go type and reuse it.
+- An `Encoder` keeps one struct schema per definition, the first it meets,
+  and holds every other schema object only through a weak reference, so a
+  helper that builds a new `Schema` per value costs it nothing per value.
 - The fixtures and Go checks gained the shapes above: Go writes each, pygob
   decodes and re-encodes it, and Go reads back an equal value. They include
   same-named struct types from two Go packages (`tests/samename`), empty and

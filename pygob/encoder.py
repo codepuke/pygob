@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import reprlib
 import sys
+import weakref
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -88,10 +89,14 @@ class Encoder:
         self._max_depth = _check_max_depth(max_depth)
         self._depth = 0
         # Struct schemas are identified by the definition they produce (see
-        # _representative): each schema object maps to one representative,
-        # which _schema_registry keys by identity.  The schemas are held
-        # here, so their id()s stay theirs.
-        self._representatives: dict[int, tuple[Schema, Schema]] = {}
+        # _representative): each schema object maps, by id(), to one
+        # representative, which _schema_registry keys by identity.  The
+        # representatives, one per definition, are held in _by_shape, so
+        # their id()s stay theirs; any other schema object is held only by a
+        # weak reference, whose callback drops its entry when it is
+        # collected, so the cache grows with the definitions, not with the
+        # schema objects an encoder has seen.
+        self._representatives: dict[int, tuple[weakref.ref[Schema], Schema]] = {}
         self._by_shape: dict[tuple[str, tuple[str, ...]], list[Schema]] = {}
         # Maps id(representative) → assigned type ID
         self._schema_registry: dict[int, int] = {}
@@ -332,8 +337,9 @@ class Encoder:
         each definition becomes its representative; a schema object is
         compared once, then found by identity.
         """
-        known = self._representatives.get(id(schema))
-        if known is not None:
+        key = id(schema)
+        known = self._representatives.get(key)
+        if known is not None and known[0]() is schema:
             return known[1]
         group = self._by_shape.setdefault((schema.name, tuple(schema.fields)), [])
         for rep in group:
@@ -342,7 +348,15 @@ class Encoder:
         else:
             rep = schema
             group.append(schema)
-        self._representatives[id(schema)] = (schema, rep)
+        cache = self._representatives
+
+        def forget(ref: weakref.ref[Schema]) -> None:
+            # The schema is being collected, before its id() can be reused.
+            entry = cache.get(key)
+            if entry is not None and entry[0] is ref:
+                del cache[key]
+
+        cache[key] = (weakref.ref(schema, forget), rep)
         return rep
 
     def _registered_id(self, schema: Schema) -> int | None:

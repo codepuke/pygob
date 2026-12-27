@@ -228,3 +228,39 @@ def test_registered_name_needs_the_same_definition():
     enc.encode({"V": GobStruct("Point", Schema("Point", X=GOB_INT, Y=GOB_INT), X=1)}, schema=box)
     names = [b.V.go_name for b in _decode_all(enc_buf.getvalue())]
     assert names == ["Point", "main.Point"]
+
+
+# ---------------------------------------------------------------------------
+# The encoder does not keep schema objects alive
+# ---------------------------------------------------------------------------
+
+
+def test_schema_objects_can_be_collected():
+    """A helper that builds a new Schema per call costs the encoder nothing
+    per call: it keeps one representative per definition, and only weak
+    references to the other schema objects it has seen, recursive ones too."""
+    import gc
+    import weakref
+
+    from pygob.wire import FIRST_USER_ID
+
+    enc = Encoder(io.BytesIO())
+    # The first schema of each definition is its representative, kept.
+    enc.encode({"X": 0}, schema=Schema("Point", X=GOB_INT))
+    enc.encode(GobStruct("Node", _node_schema(), V=0, Next=None))
+    box = Schema("Box", V=GOB_INTERFACE)
+    refs = []
+    for i in range(500):
+        point = Schema("Point", X=GOB_INT)
+        node = _node_schema()
+        enc.encode({"X": i}, schema=point)
+        enc.encode({"V": GobStruct("Point", point, X=i)}, schema=box)
+        enc.encode(GobStruct("Node", node, V=i, Next=None))
+        refs += [weakref.ref(point), weakref.ref(node)]
+    del point, node
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+    assert len(enc._representatives) == 3   # Point, Node and Box
+    # Equal schemas built later still get the same type IDs.
+    assert enc._registered_id(Schema("Point", X=GOB_INT)) == FIRST_USER_ID
+    assert enc._registered_id(_node_schema()) == FIRST_USER_ID + 1
