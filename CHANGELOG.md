@@ -4,6 +4,9 @@
 
 Interface values can keep their Go names, collections that contain
 themselves encode, an absent array field round-trips, and pygob is typed.
+The encoder checks every value against its Go kind, keeps same-named
+struct types apart, and enforces the decoder's limits; the decoder refuses
+what would lose data silently.
 Install it from GitHub: `pip install git+https://github.com/codepuke/pygob@v0.2.0`,
 `uv add git+https://github.com/codepuke/pygob --tag v0.2.0`, or the wheel
 attached to the GitHub release.
@@ -36,10 +39,86 @@ attached to the GitHub release.
   descriptor (a `GOB_*` constant, `Schema`, `SliceOf`, `MapOf`, `ArrayOf`,
   `Marshaler` or `SemanticType`). `Typing :: Typed` is back among the
   classifiers. The test suite runs mypy, and CI runs the suite on every push
-  and pull request.
+  and pull request. `Decoder` and `Encoder` take any object with `read(n)` or
+  `write(b)` (the `SupportsRead` and `SupportsWrite` protocols in
+  `pygob.types`), so a gzip file, a pipe or a zip member type-checks, and
+  `decode()` takes `bytes`, `bytearray` or `memoryview`. `pygob.schema_of(cls)`
+  returns an `@gobstruct` class's schema, typed; the docs use it where they
+  used `Point.__gob_schema__`. The suite type-checks four user programs
+  written from the docs.
+- `Encoder(max_depth=...)` and `encode(max_depth=...)`, 10,000 by default, the
+  decoder's limit, counted as the decoder counts (each struct, slice, array,
+  map and interface value is a level), so a value that encodes at a depth
+  decodes with the same `max_depth`. Running out of Python's stack while
+  encoding is a `GobEncodeError`, never a `RecursionError`.
+- `encode(None)` writes a top-level nil interface, `03 10 00 00`, as Go's
+  `Encode(&x)` does for a nil `any`. A top-level list's elements, or a dict's
+  keys or values, are interfaces when any of them is `None` or a
+  `GobInterface`, so Go's `[]any{nil, 1}` or `map[string]any{"a": nil}`
+  decoded with `wrap_interfaces` re-encodes with no types given.
+- `FrozenMap`, an immutable, hashable mapping: a map a key struct holds
+  through a pointer field (`*map[K]V`) decodes to one, and a slice
+  (`*[]T`) to a `tuple`, where both used to be a `GobDecodeError`. The encoder
+  takes both back.
 
 ### Breaking changes
 
+- Every encoded value is checked against the Go kind of its slot, and a
+  mismatch is a `GobEncodeError` naming where the value is (`Outer.Items[1].Y`,
+  a map key, an interface's concrete type), the Go kind and the Python type.
+  Values that used to be written differently, or dropped, are refused: a
+  `bool` in an `int`, `uint`, `float` or `complex` slot, or an `int` in a
+  `bool` slot (`[True, 2]` came back `[True, True]`); an `int` outside int64,
+  or outside uint64 for a `uint` slot, which Go refuses (the decoder still
+  reads wider integers from other writers); a dict or `GobStruct` key that is
+  not a field of its schema, which was dropped; a plain dataclass, not an
+  `@gobstruct` one, as a struct; a `GobStruct` or `@gobstruct` instance whose
+  schema is of another type than its field's; a float too large for a
+  float64, which raised `OverflowError`. Exceptions from your own code while
+  encoding (a `SemanticType` converter, a codec) are `GobEncodeError` with the
+  original as `__cause__`. In return, slices take tuples, maps any mapping,
+  `[]byte` a `bytearray` or `memoryview`, at the top level too.
+- Two struct schemas get one type ID exactly when they produce the same
+  definition: the same name, the same field names in the same order, and the
+  same field types. Same-named types of different shapes, such as Go's
+  `a.Point` and `b.Point`, used to share the first one's ID, so values landed
+  in the wrong fields or Go refused the stream. Two equal unnamed schemas now
+  share an ID, where each had its own. `Encoder.register` names a definition,
+  not a bare name, so a struct takes a registered name only if its own
+  schema is that type.
+- An empty list or tuple in a slice field is left out, as Go leaves out an
+  empty slice; it was sent with a count of 0. An empty map is still sent, as
+  Go sends one, and an absent map field still decodes to `{}`.
+- A map whose keys are distinct in Go but would be equal in Python is a
+  `GobDecodeError` naming the remedies, where the last entry used to win:
+  `int(1)`, `int64(1)`, `true` and `1.0` in a `map[any]T` (decode with
+  `wrap_interfaces=True`), `time.Time` keys at one instant in two zones or
+  under a microsecond apart with `DEFAULT_CODECS` (decode without codecs),
+  strings made equal by `string_errors="replace"`, two key structs whose
+  pointer fields point at equal values, and a key a forged stream repeats.
+- A map with more than 64 distinct keys sharing one Python hash is a
+  `GobDecodeError` naming hash flooding (see below).
+- A framing error, a message length longer than 8 bytes or at the size
+  limit, or a stream that ends inside a length or a message, is fatal: every
+  later `decode()` raises `GobDecodeError` ("gob stream unusable after an
+  earlier framing error: ...", with it as `__cause__`), never
+  `EndOfStreamError`. pygob used to read on from the wrong place, as Go does.
+- Every exception a codec raises is a `GobDecodeError` naming the type and
+  the field, with the original as `__cause__`. pygob's own errors were let
+  through, so a codec that decoded a nested gob payload and met its end
+  ended the caller's read loop as if the stream had.
+- An interface whose concrete type is the interface type itself is a
+  `GobDecodeError` with or without `wrap_interfaces`, as in Go; unwrapped,
+  it decoded to `None`.
+- `timedelta_to_duration`, which `GOB_DURATION` uses, is exact (it went
+  through a float, so 1 s + 1 µs reached Go as 1.000000999 s) and raises
+  `GobEncodeError` beyond `time.Duration`'s ±292 years.
+  `duration_to_timedelta` truncates toward zero, as Go's `Duration.Truncate`
+  does: -1,500 ns is -1 µs, where it was -2 µs.
+- `Decoder` and `Encoder` raise `TypeError` naming `Codec` for a `codecs`
+  value that is not a `Codec`, such as the `TimeCodec` class an old docstring
+  showed (it raised `AttributeError`), and `register_codec` for a class like
+  `TimeCodec` or a `Codec` where a function goes.
 - An absent array field decodes to `None`, as an absent struct field does; it
   was `[]` (`()` in a frozen map key). Go leaves an array field out only when
   it is a nil pointer (`*[3]int`), so `None` re-encodes as that nil pointer,
@@ -60,13 +139,46 @@ attached to the GitHub release.
   stream never defined is a `GobDecodeError`, as in Go; it used to decode, with
   the undefined type's ID in its schema.
 
+### Fixed
+
+- Encoding is linear in the size of the value: every struct and collection
+  body was rebuilt with `bytes +=`, so an 8 MB slice of 2 KiB strings took
+  7.7 s (now 0.05 s). The bytes written are unchanged.
+- The encoder refuses an interface type name over 1,024 bytes of UTF-8,
+  which Go's decoder and pygob's refuse, rather than write it.
+- Two docstring examples did not work: `SemanticType`'s used the member Go
+  sends as its zero (`zero=Status.active`), so `Status.active` reached Go as
+  `""`; the codecs module's passed classes as codecs. Every docstring example
+  now runs in the test suite.
+
+### Hardening against untrusted input
+
+- Python does not randomize the hashes of ints, floats, complex numbers,
+  tuples of them or UUIDs, so a valid stream could choose map keys that all
+  share one, making the decode quadratic (40,000 `complex128` keys took
+  9.8 s; Go, 5 ms). A map of more than 64 entries now has its distinct keys
+  counted per hash, except strings, bytes and ints below 2**61 - 1, whose
+  hashes a stream cannot aim, and more than 64 sharing one is a
+  `GobDecodeError`. Counting costs about a tenth more time on such maps, and
+  nothing on smaller ones.
+
 ### Notable behaviour
 
 - The decoder builds one descriptor per type ID and caches it, so a struct's
   schema, the descriptors inside it and a wrapped interface value's type are
   shared objects.
+- A nil Go map and an empty one both decode to `{}`, and `{}` re-encodes as an
+  empty map, so Go reads a non-nil map back; `None` sends a nil map. An absent
+  marshaler field (Go omits a zero value and a nil pointer alike) decodes to
+  `None`, codecs or not, and `None` re-encodes as absent; a zero `datetime`
+  set by hand is sent where Go would omit it.
+- A collection that contains itself is identified by its descriptor object,
+  so build one descriptor per such Go type and reuse it.
 - The fixtures and Go checks gained the shapes above: Go writes each, pygob
-  decodes and re-encodes it, and Go reads back an equal value.
+  decodes and re-encodes it, and Go reads back an equal value. They include
+  same-named struct types from two Go packages (`tests/samename`), empty and
+  nil collections, nil interfaces first in a collection and at the top level,
+  time keys that collapse as datetimes, and key structs with pointer fields.
 
 ## v0.1.0
 

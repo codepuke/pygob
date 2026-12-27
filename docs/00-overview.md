@@ -22,8 +22,8 @@ dict-like object that also carries its Go type name and schema, so a decoded
 struct re-encodes as it came. The few other types each say something a plain
 Python value cannot: `UInt` marks an unsigned integer, `GobEncoded` holds the
 bytes of a Go marshaler type such as `time.Time`, `GobInterface` names the Go
-type of a value in an interface, and `FrozenGobStruct` is a struct that can be
-a map key.
+type of a value in an interface, and `FrozenGobStruct` and `FrozenMap` are a
+struct and a map that can be in a map key.
 
 ## Round-trip
 
