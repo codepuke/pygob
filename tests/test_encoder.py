@@ -1822,3 +1822,24 @@ def test_reencode_self_containing_collection():
     enc, buf = _make_encoder()
     enc.encode(rec)
     assert Decoder(io.BytesIO(buf.getvalue())).decode() == rec
+
+
+# ---------------------------------------------------------------------------
+# Encoding time is linear in the size of the value
+# ---------------------------------------------------------------------------
+
+
+def test_encoding_is_linear_in_payload_size():
+    """An 8 MB slice of 2 KiB strings, at the top level and in a struct field,
+    encodes in well under the 7.7 s that rebuilding the payload per element
+    took (it grew quadratically)."""
+    import time
+
+    items = ["x" * 2048] * 4000
+    holder = Schema("Holder", Items=SliceOf(GOB_STRING))
+    start = time.perf_counter()
+    top = Encoder(io.BytesIO())
+    top.encode(items)
+    field = Encoder(io.BytesIO())
+    field.encode({"Items": items}, schema=holder)
+    assert time.perf_counter() - start < 2.0
