@@ -56,9 +56,12 @@ class SemanticType:
             python_type=float,  # omit if not needed in @gobstruct
         )
 
-    Example — a Go ``type Status string`` mapped to a Python enum::
+    Example — a Go ``type Status string`` mapped to a Python enum.  *zero*
+    must be the member that stands for Go's zero value, ``""``, since a value
+    equal to it is not sent::
 
         class Status(enum.Enum):
+            unset = ""          # Go's zero value for a string type
             active = "active"
             inactive = "inactive"
 
@@ -67,7 +70,7 @@ class SemanticType:
             python_type=Status,
             encode=lambda s: s.value,
             decode=Status,
-            zero=Status.active,
+            zero=Status.unset,
         )
 
         MySchema = Schema("User", Name=GOB_STRING, Status=GOB_STATUS)
@@ -113,8 +116,16 @@ def register_semantic_type(python_type: type, semantic: SemanticType) -> None:
         python_type: The Python annotation type to map (e.g. a custom class).
         semantic: The :class:`SemanticType` descriptor to use for that annotation.
 
-    Example::
+    Example, with the ``Status`` enum of :class:`SemanticType`'s example::
 
+        class Status(enum.Enum):
+            unset = ""
+            active = "active"
+
+        GOB_STATUS = SemanticType(
+            wire_type=GOB_STRING, python_type=Status,
+            encode=lambda s: s.value, decode=Status, zero=Status.unset,
+        )
         register_semantic_type(Status, GOB_STATUS)
 
         @gobstruct("User")
@@ -787,6 +798,8 @@ class GobInterface:
     ``GobInterface`` to put it in an interface field, slice element or map
     entry, or to encode it as a top-level interface value::
 
+        PointSchema = Schema("Point", X=GOB_INT, Y=GOB_INT)
+
         GobInterface("int", GOB_INT, 42)
         GobInterface("[]string", SliceOf(GOB_STRING), ["a", "b"])
         GobInterface("map[string]int", MapOf(GOB_STRING, GOB_INT), {"a": 1})
@@ -934,6 +947,13 @@ def schema_of(cls_or_instance: object) -> Schema:
     a type checker cannot see (a decorator cannot declare an attribute), so
     this is the typed way to reach it::
 
+        @gobstruct("Point")
+        @dataclass
+        class Point:
+            X: int
+            Y: int
+
+        enc = Encoder(io.BytesIO())
         enc.register("main.Point", schema_of(Point))
 
     Raises:

@@ -19,6 +19,7 @@ from pygob.codec import (
     encode_string,
     encode_uint,
 )
+from pygob.codecs import _check_codec, _check_codec_function
 from pygob.decoder import DEFAULT_MAX_DEPTH
 from pygob.exceptions import GobEncodeError
 from pygob.types import (
@@ -114,6 +115,7 @@ class Encoder:
         self._marshaler_type_registry: dict[str, str] = {}
         if codecs:
             for type_name, codec in codecs.items():
+                codec = _check_codec(type_name, codec)
                 self.register_codec(type_name, codec.encode, codec.marshaler_type)
 
     def register(self, go_name: str, schema: Schema) -> None:
@@ -166,7 +168,11 @@ class Encoder:
 
         Raises:
             ValueError: if *marshaler_type* is not one of the three.
+            TypeError: if *encode_fn* is not a function: a class such as
+                ``TimeCodec`` (pass ``TimeCodec.encode``) or a ``Codec``
+                (pass it to ``codecs=``).
         """
+        _check_codec_function(encode_fn, "encode")
         self._marshaler_type_registry[type_name] = _check_kind(marshaler_type)
         self._gobencoder_registry[type_name] = encode_fn
 

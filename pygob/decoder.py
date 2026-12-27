@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 from pygob.codec import BufferReader, _utf8
 from pygob.exceptions import EndOfStreamError, GobDecodeError
-from pygob.codecs import Unrepresentable
+from pygob.codecs import Unrepresentable, _check_codec, _check_codec_function
 from pygob.types import (
     ArrayOf,
     FieldType,
@@ -149,7 +149,9 @@ class Decoder:
 
         # With built-in codecs for common Go types (time.Time, UUID):
         import pygob
-        dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
+        with open("data.gob", "rb") as f:
+            dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
+            when = dec.decode()   # a datetime
 
     *max_depth* bounds how deeply values may nest (structs, slices, arrays,
     maps and interfaces each count one level).  A self-referential type lets a
@@ -231,6 +233,7 @@ class Decoder:
         self._codec_registry: dict[str, tuple[str, Callable[[bytes], Any]]] = {}
         if codecs:
             for type_name, codec in codecs.items():
+                codec = _check_codec(type_name, codec)
                 self.register_codec(type_name, codec.decode, codec.marshaler_type)
         # Field type descriptors, built once per type ID (see _describe): the
         # schemas decoded structs carry, and their fields' descriptors.
@@ -289,7 +292,11 @@ class Decoder:
 
         Raises:
             ValueError: if *marshaler_type* is not one of the three.
+            TypeError: if *decode_fn* is not a function: a class such as
+                ``TimeCodec`` (pass ``TimeCodec.decode``) or a ``Codec``
+                (pass it to ``codecs=``).
         """
+        _check_codec_function(decode_fn, "decode")
         self._codec_registry[type_name] = (_check_kind(marshaler_type), decode_fn)
 
     def _apply_codec(self, wt: WireType, data: bytes) -> Any:

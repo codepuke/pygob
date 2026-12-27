@@ -350,3 +350,33 @@ def test_exact_duration_reaches_go(go_verify):
     data = pygob.encode({"Name": "x", "Timeout": timedelta(seconds=1, microseconds=1)}, schema=schema)
     result = go_verify("struct_duration", data)
     assert result == {"ok": True, "value": {"Name": "x", "Timeout": 1_000_001_000}}
+
+
+# ---------------------------------------------------------------------------
+# A codec that is not a Codec is a TypeError naming Codec
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("make", [
+    lambda codecs: Decoder(io.BytesIO(), codecs=codecs),
+    lambda codecs: pygob.Encoder(io.BytesIO(), codecs=codecs),
+], ids=["Decoder", "Encoder"])
+def test_codecs_must_be_codec_instances(make):
+    """codecs={"Time": TimeCodec}, as an old docstring said, raised
+    AttributeError; TimeCodec is a class holding the functions."""
+    with pytest.raises(TypeError, match=r"codecs\['Time'\] must be a Codec, not the class TimeCodec; use DEFAULT_CODECS\['Time'\]"):
+        make({"Time": TimeCodec})
+    with pytest.raises(TypeError, match=r"codecs\['X'\] must be a Codec, not a function"):
+        make({"X": TimeCodec.decode})
+    make({"Time": pygob.DEFAULT_CODECS["Time"]})
+
+
+@pytest.mark.parametrize("make", [lambda: Decoder(io.BytesIO()), lambda: pygob.Encoder(io.BytesIO())], ids=["Decoder", "Encoder"])
+def test_register_codec_takes_a_function(make):
+    side = make()
+    with pytest.raises(TypeError, match="register_codec takes a function, not the class TimeCodec; pass TimeCodec"):
+        side.register_codec("Time", TimeCodec)
+    with pytest.raises(TypeError, match=r"register_codec takes a function, not a Codec; pass its \.decode or \.encode"):
+        side.register_codec("Time", pygob.DEFAULT_CODECS["Time"])
+    with pytest.raises(TypeError, match="register_codec takes a function, not 'str'"):
+        side.register_codec("Time", "decode")

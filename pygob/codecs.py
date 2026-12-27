@@ -2,17 +2,22 @@
 
 Usage with constructor kwarg (recommended)::
 
+    import io
     import pygob
 
-    dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
-    enc = pygob.Encoder(buf, codecs=pygob.DEFAULT_CODECS)
+    with open("data.gob", "rb") as f:
+        dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
+        value = dec.decode()
+    enc = pygob.Encoder(io.BytesIO(), codecs=pygob.DEFAULT_CODECS)
 
-    # Or selectively:
-    from pygob.codecs import TimeCodec
-    dec = pygob.Decoder(f, codecs={"Time": TimeCodec})
+    # Or selectively: a dict of Codec values, such as DEFAULT_CODECS holds.
+    with open("data.gob", "rb") as f:
+        dec = pygob.Decoder(f, codecs={"Time": pygob.DEFAULT_CODECS["Time"]})
 
 Usage with register_codec (post-construction), giving the kind unless it
 is "gob"::
+
+    from pygob.codecs import TimeCodec, UUIDCodec
 
     dec.register_codec("Time", TimeCodec.decode)
     enc.register_codec("Time", TimeCodec.encode)
@@ -23,10 +28,13 @@ For encoding, use GOB_DURATION in a schema or timedelta annotation in @gobstruct
 For decoding Go-generated gob, convert the raw int manually::
 
     from pygob.codecs import duration_to_timedelta, timedelta_to_duration
+
+    timeout = duration_to_timedelta(5_000_000_000)   # timedelta(seconds=5)
 """
 
 from __future__ import annotations
 
+import inspect
 import struct
 import uuid as _uuid
 from dataclasses import dataclass
@@ -42,12 +50,16 @@ class Codec:
 
     Pass a ``dict[str, Codec]`` to ``Decoder(..., codecs=...)`` or
     ``Encoder(..., codecs=...)`` to install codecs at construction time.
+    The values must be ``Codec`` instances: ``TimeCodec`` and ``UUIDCodec``
+    are classes that hold the functions, and ``DEFAULT_CODECS`` holds the
+    ``Codec`` for each.
 
-    The same dict can be passed to both sides:
+    The same dict can be passed to both sides::
 
-        DEFAULT_CODECS = {"Time": TimeCodec, "UUID": UUIDCodec}
-        dec = Decoder(f, codecs=DEFAULT_CODECS)
-        enc = Encoder(buf, codecs=DEFAULT_CODECS)
+        codecs = {"Time": DEFAULT_CODECS["Time"], "UUID": DEFAULT_CODECS["UUID"]}
+        with open("data.gob", "rb") as f:
+            dec = Decoder(f, codecs=codecs)
+        enc = Encoder(io.BytesIO(), codecs=codecs)
 
     *marshaler_type* is the Go interface whose method writes the bytes, and
     must match the Go type.  The encoder writes values with that kind, and
@@ -65,6 +77,47 @@ class Codec:
     decode: Callable[[bytes], Any]
     encode: Callable[[Any], bytes]
     marshaler_type: str = "gob"  # "gob", "binary", or "text"
+
+
+def _check_codec(type_name: str, codec: object) -> Codec:
+    """Return *codec* if it is a ``Codec``; otherwise raise ``TypeError``, naming ``Codec``."""
+    if isinstance(codec, Codec):
+        return codec
+    if isinstance(codec, type):
+        what = f"the class {codec.__name__}"
+        hint = (
+            f"use DEFAULT_CODECS[{type_name!r}]" if type_name in DEFAULT_CODECS else "use"
+        ) + (
+            f"{' or' if type_name in DEFAULT_CODECS else ''} "
+            f"Codec(decode={codec.__name__}.decode, encode={codec.__name__}.encode)"
+        )
+    else:
+        what = "a function" if callable(codec) else repr(type(codec).__name__)
+        hint = "use Codec(decode=..., encode=..., marshaler_type=...)"
+    raise TypeError(f"codecs[{type_name!r}] must be a Codec, not {what}; {hint}")
+
+
+def _check_codec_function(fn: object, which: str) -> None:
+    """Raise ``TypeError`` unless *fn* can be ``register_codec``'s *which* function.
+
+    A class is callable, and some make fine functions (``bytes``, say), but
+    one that holds the function as a static method, as ``TimeCodec`` holds
+    ``decode`` and ``encode``, was passed where the method was meant.
+    """
+    if isinstance(fn, type) and isinstance(
+        inspect.getattr_static(fn, which, None), (staticmethod, classmethod)
+    ):
+        raise TypeError(
+            f"register_codec takes a function, not the class {fn.__name__}; "
+            f"pass {fn.__name__}.{which}"
+        )
+    if isinstance(fn, Codec):
+        raise TypeError(
+            "register_codec takes a function, not a Codec; pass its .decode or "
+            ".encode, or give the Codec to the codecs= argument"
+        )
+    if not callable(fn):
+        raise TypeError(f"register_codec takes a function, not {type(fn).__name__!r}")
 
 
 class Unrepresentable(Exception):
@@ -218,10 +271,11 @@ DEFAULT_CODECS: dict[str, Codec] = {
     # uuid.UUID implements encoding.BinaryMarshaler only → wire field 5
     "UUID": Codec(decode=UUIDCodec.decode, encode=UUIDCodec.encode, marshaler_type="binary"),
 }
-"""All built-in codecs.  Pass to Decoder or Encoder to enable them all:
+"""All built-in codecs.  Pass to Decoder or Encoder to enable them all::
 
-    dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
-    enc = pygob.Encoder(buf, codecs=pygob.DEFAULT_CODECS)
+    with open("data.gob", "rb") as f:
+        dec = pygob.Decoder(f, codecs=pygob.DEFAULT_CODECS)
+    enc = pygob.Encoder(io.BytesIO(), codecs=pygob.DEFAULT_CODECS)
 """
 
 
