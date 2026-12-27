@@ -15,7 +15,7 @@ Working log for `pygob`. Claude Code reads this at the start of each session and
 **Last session:** 2026-12-26 (Session 5), the round-4 rulings. See the handoff entry below.
 **Branch:** main (commits not pushed; the lead reviews and pushes).
 
-**Next session:** "Discovered work" items 13-18 (small; none blocks the release). CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
+**Next session:** "Discovered work" items 13, 16 and 17 (small; none blocks the release; 13 is the lead's, 17 stays as documented). CI (`.github/workflows/test.yml`) has never run on GitHub; check its first run after the push.
 
 ---
 
@@ -84,10 +84,15 @@ Go allows a slice or a map in a key struct through a pointer (`type PK struct{ N
 ### 13. CLAUDE.md's tables predate round 4
 CLAUDE.md's "Encoding types" table says `list` is a slice and `dict` a map; slices also take tuples and maps any mapping now, `[]byte` takes `bytearray` and `memoryview`, `bool` and `int` no longer cross, and ints are range-checked. Its "Interface values" paragraph says the encoder uses "the name `Encoder.register` gave the schema's name"; it is the name registered for the schema's definition (S1). Its "Decoded types" table lacks `FrozenMap` and the tuple for a slice in a key. Left alone: CLAUDE.md is the lead's to edit; the docs and README say all of this.
 
-### 14. A surrogate-escaped interface name is written but not read back
+### 14. RESOLVED (`9c676d7`) A surrogate-escaped interface name is written but not read back
+Resolved: the encoder writes interface names as strict UTF-8 and raises `GobEncodeError` ("interface type name ... is not valid UTF-8") for a lone surrogate or a surrogate-escaped byte, before writing anything, as it does for a name over 1,024 bytes. String values keep their surrogate escapes.
+
+
 The encoder writes every string with `surrogateescape`, interface type names included, but the decoder reads names strictly (a name that is not UTF-8 is a `GobDecodeError`, per P5 in round 2). So `GobInterface("main.\udcff", ...)` encodes and pygob cannot decode it (Go reads any bytes). Either refuse such a name when encoding or read names with `string_errors`; a cross-port question, since gobts and gobdotnet read names strictly too.
 
-### 15. `max_depth` is not validated
+### 15. RESOLVED (`d60a9f0`) `max_depth` is not validated
+Resolved: `Decoder`, `decode()`, `Encoder` and `encode()` take an `int` of 1 or more, as `zero_value_budget` is checked: any other type (a `bool` included) is a `TypeError`, 0 or less a `ValueError`.
+
 Neither `Decoder(max_depth=...)` nor the new `Encoder(max_depth=...)` checks its argument: a string or a float fails later with a `TypeError` from a comparison, a negative value refuses everything. gobts validates its option (RangeError). Validate both alike (an int, 0 or more) if wanted.
 
 ### 16. A stream cut between a value's messages is not sticky
@@ -96,7 +101,9 @@ S9 makes framing errors fatal: a corrupt length, a length at the limit, a stream
 ### 17. Two registered names for one definition: the last wins
 `Encoder.register` keys by the schema's definition (S1). Go's `a.Same{X int}` and `b.Same{X int}` share one, so `register("a.Same", A)` then `register("b.Same", B)` leaves `b.Same` for both, silently. A decoded struct keeps its own `go_name`, so round trips are unaffected; only hand-built values that rely on `register` are. Raising on a second, different name for one definition is an option.
 
-### 18. The encoder keeps every schema object it has seen
+### 18. RESOLVED (`5e66a73`) The encoder keeps every schema object it has seen
+Resolved: the representatives (one per definition) are held, as their IDs need; every other schema object only through a `weakref.ref` keyed by `id()`, whose callback drops the entry when it is collected. A test collects 500 fresh schemas of three definitions and finds three entries left.
+
 S1's identity cache maps each schema object to its definition's representative and holds it, so an `Encoder` that sees a new `Schema` object per value (a helper building one per call) grows by one small entry per value. Bounded for decoded values (one schema per type ID). A `WeakKeyDictionary` would not do as is: a `Schema` is unhashable by identity (it defines `__eq__`). Revisit only if a long-lived encoder shows it.
 
 ---
@@ -141,6 +148,7 @@ S1's identity cache maps each schema object to its definition's representative a
 - **2026-12-26 (Session 5) — S12: fewer entries than the count is an error.** Checked after the map is built, for every map, including a `FrozenMap` in a key; the message names all three remedies.
 - **2026-12-26 (Session 5) — X2: a key's slices and maps.** Tuple and `FrozenMap` only inside a key (`_in_key`); `FrozenMap` is exported. A map whose key type is itself a slice or a map stays refused, with "which Go does not allow".
 - **2026-12-26 (Session 5) — P7: protocols, not BinaryIO.** `pygob.types.SupportsRead` (`read(n, /) -> bytes`) and `SupportsWrite` (`write(b, /) -> object`), not in `__all__`. `schema_of` takes an `@gobstruct` class or instance only. The hunter's user2.py is kept as the new docs example (with `schema_of`), imports sorted: as written it used `__gob_schema__`, which no annotation can make visible.
+- **2026-12-26 (Session 5) — Follow-ups 14, 15, 18.** Interface names are encoded strictly (no surrogate escapes), the length check after. `max_depth` follows `zero_value_budget`'s style: `TypeError` for the type, `ValueError` for the value, and 1 is the least (0 refused every value anyway). The S1 cache holds non-representative schemas weakly; a `Schema` is unhashable, so the key is `id()` and the reference is checked on lookup. Item 17 stays as documented; item 13 (CLAUDE.md) is the lead's.
 - **2026-12-26 (Session 5) — P8: literal blocks, run.** `tests/test_docstrings.py` runs every literal block (after a line ending in a colon) of every docstring in the package, a docstring's blocks in order in one namespace, after pygob's names, `io`, `enum` and `dataclass` are imported, beside a `data.gob`. Not `doctest`: the docstrings use `::` blocks, as the docs do, and none prints. `register_codec` refuses a class only if it holds the function as a static or class method (as `TimeCodec` does), so `bytes` still works as an encode function.
 
 ---
@@ -264,8 +272,12 @@ New fixtures (generated, deterministic; existing fixtures unchanged): `array_abs
 - `d04e891` CHANGELOG: the round-4 fixes in v0.2.0
 - `488d304` README: the new modules, test files and Go packages in the layout
 - `d2d154e` Check S5's new value forms against Go
+- `96fde4f` PROGRESS.md: round-4 items, decisions and handoff
+- `9c676d7` Refuse an interface name that is not valid UTF-8 (PROGRESS 14)
+- `d60a9f0` Validate max_depth on Decoder and Encoder (PROGRESS 15)
+- `5e66a73` Hold schema objects weakly in the S1 cache (PROGRESS 18)
 - this file
 
-New fixtures (generated, deterministic; existing fixtures unchanged): `samename`, `samepair`, `samename_iface`, `samename_stream`, `sameshape` (from the new Go packages `tests/samename/a` and `b`), `struct_empty_collections`, `top_any_slice_nil_first`, `top_any_map_nil_value`, `top_nil_interface`, `map_pointer_field_key_set`, `map_pointer_field_key_equal`, `map_time_struct_keys` (from a fresh child process, `timekeys`, so the time travels named). New `go_verify` cases: the five same-name ones, `point_map`, `two_nodes`, `struct_empty_collections`, `map_string_any_stream`, `map_pointer_field_key_set`, `map_time_struct_keys`. New test files: `test_same_name.py`, `test_omitted_fields.py`, `test_value_checks.py`, `test_encode_depth.py`, `test_docstrings.py`, and `tests/typecheck/` (type-checked by the mypy job, never run). Suite: 1310 passed (`uv run --locked pytest`, about 10 s, mypy included), also on Python 3.14; gofmt, vet and the fixture check clean; ruff 98 findings, down from 99, none new. The hunter's 44 Go round-trip cases (`hunt-pygob/rtbin`) now fail only as documented: same_name and top_any_slice_nil_first pass, and two unwrapped interface-key cases became the S12 error.
+New fixtures (generated, deterministic; existing fixtures unchanged): `samename`, `samepair`, `samename_iface`, `samename_stream`, `sameshape` (from the new Go packages `tests/samename/a` and `b`), `struct_empty_collections`, `top_any_slice_nil_first`, `top_any_map_nil_value`, `top_nil_interface`, `map_pointer_field_key_set`, `map_pointer_field_key_equal`, `map_time_struct_keys` (from a fresh child process, `timekeys`, so the time travels named). New `go_verify` cases: the five same-name ones, `point_map`, `two_nodes`, `struct_empty_collections`, `map_string_any_stream`, `map_pointer_field_key_set`, `map_time_struct_keys`. New test files: `test_same_name.py`, `test_omitted_fields.py`, `test_value_checks.py`, `test_encode_depth.py`, `test_docstrings.py`, and `tests/typecheck/` (type-checked by the mypy job, never run). Suite: 1353 passed after the follow-ups (`uv run --locked pytest`, about 10 s, mypy included), also on Python 3.14; gofmt, vet and the fixture check clean; ruff 98 findings, down from 99, none new. The hunter's 44 Go round-trip cases (`hunt-pygob/rtbin`) now fail only as documented: same_name and top_any_slice_nil_first pass, and two unwrapped interface-key cases became the S12 error.
 
-**Left:** "Discovered work" items 13-18. Tag, push, release assets and the first CI run are the lead's.
+**Left:** "Discovered work" items 13 (the lead's), 16 and 17 (documented). Tag, push, release assets and the first CI run are the lead's.
