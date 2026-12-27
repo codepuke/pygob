@@ -74,6 +74,16 @@ _FIRST_DEFINABLE_ID = 64
 # encoding/gob rejects interface type names longer than this.
 _MAX_INTERFACE_NAME = 1024
 
+# A map with more than this many distinct keys sharing one Python hash is
+# refused (hash flooding).  Python's hashes of ints, floats, complexes, tuples
+# of them and UUIDs are not randomized, so a stream could pick keys that all
+# collide and make building the dict quadratic.  Legitimate data has no
+# plausible route to 65 equal full hashes.
+_FLOOD_LIMIT = 64
+
+# An int's hash is the int itself below this (but -1, whose hash is -2's).
+_HASH_MODULUS = sys.hash_info.modulus
+
 # Message bodies are read in chunks of this size, so a forged length costs at
 # most one chunk of memory beyond the bytes the stream really holds.
 _READ_CHUNK = 1 << 20
@@ -713,6 +723,9 @@ class Decoder:
         """
         count = cur.read_uint()
         result: dict[Any, Any] = {}
+        # Keys per hash value, counted once a map is big enough to flood.
+        hashes: dict[int, int] | None = {} if count > _FLOOD_LIMIT else None
+        modulus = _HASH_MODULUS
         for i in range(count):
             if not cur.remaining():
                 raise GobDecodeError(
@@ -724,12 +737,38 @@ class Decoder:
             finally:
                 self._in_key -= 1
             value = self._decode_typed(elem_type_id, cur)
+            # Python randomizes str and bytes hashes per process, and an int
+            # below the hash modulus (every int64 but a few at the edges)
+            # hashes to itself: a stream cannot aim those, so they are not
+            # counted.
+            t = type(key)
+            counted = hashes is not None and not (
+                t is str or t is bytes or (t is int and -modulus < key < modulus)
+            )
+            size = len(result) if counted else 0
             try:
                 result[key] = value
             except TypeError:
                 raise GobDecodeError(
                     f"map key of type {type(key).__name__} is not hashable in Python"
                 ) from None
+            except Exception as exc:  # a codec's value, hashing as it pleases
+                raise GobDecodeError(
+                    f"map key of type {type(key).__name__} failed to hash: {exc}"
+                ) from exc
+            if not counted or len(result) == size:
+                continue
+            assert hashes is not None
+            h = hash(key)
+            seen = hashes.get(h, 0) + 1
+            if seen > _FLOOD_LIMIT:
+                raise GobDecodeError(
+                    f"hash flooding: more than {_FLOOD_LIMIT} of the map's keys share "
+                    f"one Python hash ({h}), which would make building the dict "
+                    "quadratic; no Go program's data needs that, so the stream "
+                    "is refused"
+                )
+            hashes[h] = seen
         return result
 
     def _struct_template(

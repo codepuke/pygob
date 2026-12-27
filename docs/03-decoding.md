@@ -116,6 +116,7 @@ all rejected rather than wrapped or skipped. Every limit raises
 | Interface type name | 1,024 bytes of UTF-8, as in Go; the encoder refuses to write a longer one | none |
 | Type IDs | Go's `int32` range; a stream defines its own types from 64 up, as Go does | none |
 | Counts and lengths | Checked against the bytes present, never allocated ahead | none |
+| Map keys sharing one hash | 64 distinct keys of one map with one Python hash (see below) | none |
 | Strings | Valid UTF-8 | `string_errors` (see above) |
 
 `Decoder` takes every option, and so does `decode()`.
@@ -184,3 +185,20 @@ pygob.decode(data, zero_value_budget=math.inf)
 A negative value or NaN raises `ValueError`. Each slot costs Python some tens
 of bytes of memory, so at the default rate a stream can make the decoder hold
 a few kilobytes for each byte it sends: linear in the input, but large.
+
+### Hash flooding
+
+A map decodes to a `dict`, and Python does not randomize the hashes of ints,
+floats, complex numbers, tuples of them or `uuid.UUID` (the hash of its 128-bit
+int). So a stream could send a `map[complex128]T`, a `map[[2]int64]T`, or with
+`DEFAULT_CODECS` a `map[uuid.UUID]T`, whose keys all share one hash: valid gob,
+which Go decodes in milliseconds, but each insertion would compare against
+every earlier key, and 40,000 such keys took ten seconds. So the decoder counts
+a big map's distinct keys per hash value, and a map in which more than 64 share
+one raises `GobDecodeError` naming hash flooding. Legitimate data has no
+plausible route to 65 equal full hashes: Python's int and float hashes collide
+only for values that differ by multiples of 2**61 - 1. Keys whose hashes the
+stream cannot choose are not counted: strings and bytes, which Python hashes
+with a per-process key, and ints below 2**61 - 1, which hash to themselves.
+There is no option. Counting costs about a tenth more time decoding maps of
+over 64 entries, and nothing for smaller ones.

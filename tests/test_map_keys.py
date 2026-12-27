@@ -220,3 +220,74 @@ def test_tuple_encodes_as_array():
     assert pygob.decode(pygob.encode({"P": ("a", "b")}, schema=schema)).P == ["a", "b"]
     with pytest.raises(pygob.GobEncodeError, match="empty tuple"):
         pygob.encode({(): 1})
+
+
+# ---------------------------------------------------------------------------
+# Hash flooding: keys whose Python hash the stream chooses
+# ---------------------------------------------------------------------------
+
+# Python's hash of an int, a float, a complex, a tuple of those, or a UUID
+# (its 128-bit int) is not randomized, so a stream can choose keys that all
+# share one hash, and each insertion would compare against every earlier key.
+# hash(complex(a, b)) is hash(a) + 1000003 * hash(b), so these all hash to 7.
+
+
+def _colliding_complex(n: int) -> dict:
+    keys = [complex(7 - 1000003 * k, k) for k in range(n)]
+    assert len({hash(k) for k in keys}) == 1
+    return {k: i for i, k in enumerate(keys)}
+
+
+def _colliding_uuids(n: int) -> dict:
+    """UUIDs whose ints are multiples of 2**61 - 1, so all hash to 0."""
+    keys = [uuid.UUID(int=k * (2**61 - 1)) for k in range(1, n + 1)]
+    assert {hash(k) for k in keys} == {0}
+    return {GobEncoded("UUID", k.bytes, "binary"): i for i, k in enumerate(keys)}
+
+
+def test_64_keys_with_one_hash_decode():
+    assert len(pygob.decode(pygob.encode(_colliding_complex(64)))) == 64
+    assert len(pygob.decode(pygob.encode(_colliding_uuids(64)), codecs=DEFAULT_CODECS)) == 64
+
+
+@pytest.mark.parametrize("build,codecs", [
+    (_colliding_complex, None),
+    (_colliding_uuids, DEFAULT_CODECS),
+], ids=["complex128", "uuid-with-codecs"])
+def test_hash_flooding_is_refused(build, codecs):
+    """Past 64 distinct keys sharing one hash, the map is refused at once,
+    rather than decoded in quadratic time (40,000 such keys took 9.8 s, and
+    Go 5 ms)."""
+    import time
+
+    data = pygob.encode(build(5_000))
+    start = time.perf_counter()
+    with pytest.raises(pygob.GobDecodeError, match=r"hash flooding: more than 64 of the map's keys share one Python hash"):
+        pygob.decode(data, codecs=codecs)
+    assert time.perf_counter() - start < 1.0
+
+
+def test_wide_int_keys_can_flood():
+    """Ints beyond the hash modulus, 2**61 - 1, which the decoder reads past
+    int64 as a pygob extension, collide too, and are counted."""
+    from pygob.codec import encode_int, encode_uint
+
+    keys = [(2**61 - 1) * k for k in range(1, 70)]
+    assert {hash(k) for k in keys} == {0}
+    header = pygob.encode({1: 1})
+    definition = header[: header[0] + 1]   # map[int]int, type ID 65
+    body = encode_int(65) + b"\x00" + encode_uint(len(keys))
+    body += b"".join(encode_int(k) + encode_int(1) for k in keys)
+    with pytest.raises(pygob.GobDecodeError, match="hash flooding"):
+        pygob.decode(definition + encode_uint(len(body)) + body)
+
+
+def test_ordinary_keys_are_not_counted_as_flooding():
+    """Legitimate keys do not share full hashes: -1 and -2 are the one
+    common pair (hash(-1) == -2), and strings' hashes are randomized."""
+    for keys in (
+        {i: i for i in range(-2000, 2000)},
+        {float(i) + 0.5: i for i in range(2000)},
+        {(i, -i): i for i in range(5000)},
+    ):
+        assert len(pygob.decode(pygob.encode(keys))) == len(keys)
